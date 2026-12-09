@@ -1,0 +1,558 @@
+{{define "shell"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>yah chat</title>
+  <style>
+    body {
+      margin: 0 auto;
+      max-width: 52rem;
+    }
+    main {
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      padding: clamp(1rem, 4vw, 2.5rem) 1rem 0;
+    }
+    #log {
+      flex: 1;
+    }
+    #transcript,
+    #live,
+    #overlay {
+      display: flow-root;
+    }
+    .message.queued {
+      color: #8a8a8a;
+    }
+    #agents {
+      position: relative;
+    }
+    .agents {
+      list-style: none;
+      margin: 0;
+      max-height: 30dvh;
+      overflow-y: auto;
+      padding: 0;
+    }
+    .agent {
+      padding-left: calc(var(--depth) * 2ch);
+    }
+    .agent-glyph,
+    .agent-meta {
+      color: #8a8a8a;
+    }
+    .agent.working .agent-glyph {
+      color: #0e7187;
+    }
+    .agent.error .agent-glyph {
+      color: #b42318;
+    }
+    .overlay {
+      border-left: 1px solid #0e7187;
+      display: grid;
+      gap: 0.25rem;
+      list-style: none;
+      margin: 1.5rem 0 0 2ch;
+      padding: 0 0 0 1ch;
+    }
+    .overlay-title {
+      color: #0e7187;
+      font-weight: 700;
+    }
+    .overlay button {
+      background: transparent;
+      border: 0;
+      color: #4a4a4a;
+      font: inherit;
+      overflow-wrap: anywhere;
+      padding: 0.25rem 0;
+      text-align: left;
+      white-space: pre-wrap;
+      width: 100%;
+    }
+    .overlay-text {
+      overflow-x: auto;
+      white-space: pre;
+    }
+    dialog .overlay-text {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .spinner.btw-spinner {
+      display: inline-block;
+      border-top-color: green;
+    }
+    .overlay button.current {
+      color: #000;
+      font-weight: 700;
+    }
+    .overlay button:hover,
+    .overlay button:focus-visible {
+      color: #0e7187;
+    }
+    .overlay button:disabled {
+      color: #8a8a8a;
+    }
+    .message {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .message.user {
+      border-left: 1px solid #8a8a8a;
+      margin: 1.5rem 0 1.5rem 2ch;
+      padding-left: 1ch;
+    }
+    .message.assistant > .message-text {
+      padding-left: 2ch;
+    }
+    .message.assistant.prose {
+      margin-top: 1.5rem;
+    }
+    .message.assistant.prose:not(.with-tools) {
+      margin-bottom: 1.5rem;
+    }
+    .message.assistant.prose.with-tools > .message-text {
+      margin-bottom: 1.5rem;
+    }
+    .message.assistant.tool-only {
+      margin: 0;
+    }
+    .message.system,
+    .message.compaction > .message-text,
+    .message.compaction > .message-text * {
+      color: #8a8a8a;
+    }
+    .message.system {
+      margin: 0.5rem 0;
+      padding-left: 2ch;
+    }
+    .message-text {
+      margin: 0;
+      white-space: pre-wrap;
+    }
+    {{stylesheet}}
+    .tool-summary {
+      margin: 0;
+      padding-left: 2ch;
+      position: relative;
+    }
+    .tool-summary:focus {
+      outline: 1px solid #0e7187;
+      outline-offset: 2px;
+    }
+    .tool-line {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tool-verb,
+    .tool-punctuation {
+      color: #0e7187;
+      font-weight: 700;
+    }
+    .tool-detail {
+      color: #4a4a4a;
+    }
+    .tool-summary.failed .tool-verb {
+      color: #b42318;
+    }
+    .agent-preview,
+    .tool-popup {
+      border: 1px solid #8a8a8a;
+      opacity: 0;
+      overflow-wrap: anywhere;
+      pointer-events: none;
+      position: absolute;
+      visibility: hidden;
+      z-index: 2;
+    }
+    .tool-popup {
+      background: #2d2d2d;
+      color: #fff;
+      left: 2ch;
+      max-width: min(44rem, calc(100vw - 4rem));
+      padding: 0.5rem 1ch;
+      top: calc(100% + 0.25rem);
+      transition: opacity 100ms ease;
+      user-select: text;
+      white-space: pre-wrap;
+      width: max-content;
+    }
+    .agent-preview {
+      background: #fff;
+      border-radius: 0.45em;
+      bottom: 100%;
+      box-sizing: border-box;
+      color: #2d2d2d;
+      font-family: monospace;
+      left: 0;
+      margin: 0;
+      min-width: 0;
+      padding: 0 1ch 0.5em;
+      width: min(80ch, 100%);
+    }
+    .agent-preview legend {
+      background: #fff;
+      color: #8a8a8a;
+      max-width: 95%;
+      overflow: hidden;
+      padding: 0 0.5ch;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .agent.working .agent-preview .agent-glyph { color: #b58900; }
+    .agent.error .agent-preview .agent-glyph { color: #b7141e; }
+    .agent.done .agent-preview .agent-glyph { color: #457b24; }
+    .agent.idle .agent-preview .agent-glyph { color: #5a5a5a; }
+    .agent-activity {
+      max-height: 26dvh;
+      overflow: hidden auto;
+      text-overflow: ellipsis;
+      white-space: pre;
+    }
+    .agent:hover .agent-preview,
+    .agents:not(:has(.agent[tabindex]:hover)) .agent:focus-visible .agent-preview,
+    .tool-summary:hover .tool-popup,
+    .tool-summary:focus .tool-popup {
+      opacity: 1;
+      pointer-events: auto;
+      visibility: visible;
+    }
+    #composer {
+      background: #fff;
+      bottom: 0;
+      display: grid;
+      gap: 0.5rem;
+      margin-top: 1.5rem;
+      padding-bottom: 1rem;
+      position: sticky;
+      z-index: 1;
+    }
+    #commands {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    #commands:not([hidden]) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5ch;
+    }
+    #status {
+      color: #8a8a8a;
+      display: flex;
+      gap: 0 2ch;
+      overflow-x: auto;
+      scrollbar-width: none;
+      white-space: nowrap;
+    }
+    @media (min-width: 40rem) {
+      #status {
+        flex-wrap: wrap;
+      }
+    }
+    #composer:not(:has(.agent.sub.working)) #cancel-work {
+      display: none;
+    }
+    #controls {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1ch;
+      justify-content: flex-end;
+    }
+    #work-status,
+    #submit-status {
+      color: #8a8a8a;
+    }
+    #submit-status.disconnected {
+      color: #b42318;
+    }
+    #work-status:not([hidden]) {
+      align-items: center;
+      display: flex;
+      gap: 0.6ch;
+    }
+    #submit-status {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .spinner {
+      animation: spin 700ms linear infinite;
+      border: 0.12em solid #d0cfc8;
+      border-radius: 50%;
+      border-top-color: #0e7187;
+      box-sizing: border-box;
+      height: 0.9em;
+      width: 0.9em;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    #message {
+      background: transparent;
+      border: 1px solid #8a8a8a;
+      border-left: 0;
+      border-radius: 0;
+      border-right: 0;
+      box-sizing: border-box;
+      caret-animation: manual;
+      caret-color: #000;
+      caret-shape: block;
+      color: #2d2d2d;
+      font: inherit;
+      max-height: 40dvh;
+      padding: 0.75rem 1ch;
+      resize: none;
+      width: 100%;
+    }
+    #message:focus {
+      border-color: #0e7187;
+      outline: 0;
+    }
+    #composer button {
+      background: transparent;
+      border: 1px solid #8a8a8a;
+      border-radius: 0;
+      color: #2d2d2d;
+      font: inherit;
+      padding: 0.25rem 1ch;
+    }
+    #stop:enabled,
+    #composer button:hover,
+    #composer button:focus-visible {
+      border-color: #0e7187;
+      color: #0e7187;
+    }
+    #composer button:disabled {
+      border-color: #d0cfc8;
+      color: #8a8a8a;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="log">
+      <section id="transcript" data-after="0" aria-live="polite"></section>
+      <section id="live"></section>
+      <section id="overlay"></section>
+    </div>
+    <form id="composer">
+      <menu id="commands" hidden>{{range .}}<li><button type="button">{{.}}</button></li>{{end}}</menu>
+      <textarea id="message" name="message" rows="2" aria-label="Message"></textarea>
+      <div id="controls">
+        <span id="work-status" hidden><span class="spinner" aria-hidden="true"></span><output aria-live="polite">Working</output></span>
+        <output id="submit-status" aria-live="polite"></output>
+        <button id="jump-to-bottom" type="button" hidden>Bottom</button>
+        <button id="cancel-work" type="button">Kill</button>
+        <button id="stop" type="button" disabled>Stop</button>
+        <button id="send">Send</button>
+      </div>
+      <section id="status"></section>
+      <section id="agents"></section>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const transcript = document.getElementById("transcript");
+      const fragments = {
+        live: document.getElementById("live"),
+        status: document.getElementById("status"),
+        agents: document.getElementById("agents"),
+        overlay: document.getElementById("overlay"),
+      };
+      const composer = document.getElementById("composer");
+      const input = document.getElementById("message");
+      const status = document.getElementById("submit-status");
+      const workStatus = document.getElementById("work-status");
+      const jump = document.getElementById("jump-to-bottom");
+      const stop = document.getElementById("stop");
+      const send = document.getElementById("send");
+      const commands = document.getElementById("commands");
+      const touch = matchMedia("(pointer: coarse)").matches;
+      let after = 0;
+      let socket;
+      let retry;
+      const isAtBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 1;
+      const updateJump = () => {
+        jump.hidden = isAtBottom();
+      };
+      const scrollToBottom = () => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        updateJump();
+      };
+      const setWorking = working => {
+        workStatus.hidden = !working;
+        stop.disabled = !working;
+      };
+      const fitInput = () => {
+        input.style.height = "auto";
+        input.style.height = `${input.scrollHeight + 2}px`;
+      };
+      const suggest = () => {
+        const word = /^\/\S*$/.test(input.value) ? input.value : null;
+        let any = false;
+        for (const item of commands.children) {
+          item.hidden = word === null || !item.textContent.startsWith(word);
+          any ||= !item.hidden;
+        }
+        commands.hidden = !any;
+      };
+      const cancel = () => {
+        if (stop.disabled || !socket || socket.readyState !== WebSocket.OPEN) return;
+        socket.send(JSON.stringify({type: "cancel"}));
+      };
+      const disconnected = () => {
+        status.textContent = "Disconnected.";
+        status.className = "disconnected";
+      };
+      const connect = () => {
+        clearTimeout(retry);
+        if (socket) socket.close();
+        send.disabled = false;
+        const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${scheme}//${location.host}${location.pathname}?after=${after}`);
+        socket = ws;
+        ws.onopen = () => {
+          for (const fragment of Object.values(fragments)) fragment.replaceChildren();
+          status.textContent = "";
+          status.className = "";
+        };
+        ws.onmessage = event => {
+          if (socket !== ws) return;
+          const message = JSON.parse(event.data);
+          if (message.type === "working") {
+            setWorking(Boolean(message.working));
+            return;
+          }
+          if (message.type in fragments) {
+            const shouldScroll = isAtBottom();
+            const fragment = fragments[message.type];
+            if (fragment === fragments.agents) {
+              const focus = fragment.contains(document.activeElement) ? document.activeElement.id : "";
+              const scroll = fragment.firstElementChild?.scrollTop || 0;
+              fragment.innerHTML = message.html || "";
+              if (fragment.firstElementChild) fragment.firstElementChild.scrollTop = scroll;
+              if (focus) document.getElementById(focus)?.focus({preventScroll: true});
+            } else {
+              fragment.innerHTML = message.html || "";
+            }
+            if (message.type === "overlay") {
+              const dialog = fragments.overlay.querySelector("dialog");
+              if (dialog) {
+                dialog.showModal();
+                dialog.oncancel = event => {
+                  event.preventDefault();
+                  dialog.querySelector("[data-dismiss]").click();
+                };
+              }
+            }
+            if (shouldScroll) scrollToBottom();
+            else updateJump();
+            return;
+          }
+          if (message.type === "reset") {
+            transcript.replaceChildren();
+            after = 0;
+            transcript.dataset.after = "0";
+            updateJump();
+            return;
+          }
+          if (message.type === "submit") {
+            if (message.error) {
+              status.textContent = `Submission failed (${message.error})`;
+            } else {
+              input.value = "";
+              fitInput();
+              suggest();
+              status.textContent = message.result === "queued" ? "Queued" : "";
+            }
+            send.disabled = false;
+            return;
+          }
+          if (message.type !== "record" || !Number.isSafeInteger(message.cursor) || message.cursor <= after) return;
+          const fragment = document.createElement("template");
+          fragment.innerHTML = message.html;
+          const shouldScroll = isAtBottom();
+          transcript.append(fragment.content.cloneNode(true));
+          after = message.cursor;
+          transcript.dataset.after = String(after);
+          if (shouldScroll) scrollToBottom();
+          else updateJump();
+        };
+        ws.onclose = () => {
+          if (socket !== ws) return;
+          send.disabled = false;
+          disconnected();
+          retry = setTimeout(connect, 1000);
+        };
+      };
+
+      const resizeObserver = new ResizeObserver(updateJump);
+      resizeObserver.observe(document.body);
+      window.addEventListener("resize", updateJump);
+      window.addEventListener("scroll", updateJump, {passive: true});
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) connect();
+      });
+      fragments.overlay.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button || socket.readyState !== WebSocket.OPEN) return;
+        if ("pick" in button.dataset) socket.send(JSON.stringify({type: "pick", index: Number(button.dataset.pick)}));
+        if ("dismiss" in button.dataset) socket.send(JSON.stringify({type: "dismiss"}));
+      });
+      jump.addEventListener("click", scrollToBottom);
+      stop.addEventListener("click", cancel);
+      document.getElementById("cancel-work").addEventListener("click", () => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type: "cancel-work"}));
+      });
+      window.addEventListener("keydown", event => {
+        if (event.key !== "Escape") return;
+        if (fragments.overlay.querySelector("dialog[open]")) return;
+        const dismiss = fragments.overlay.querySelector("[data-dismiss]");
+        if (!commands.hidden) commands.hidden = true;
+        else if (dismiss) dismiss.click();
+        else cancel();
+      });
+      input.addEventListener("input", fitInput);
+      input.addEventListener("input", suggest);
+      commands.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        input.value = `${button.textContent} `;
+        suggest();
+        input.focus();
+      });
+      input.addEventListener("keydown", event => {
+        if (touch || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        composer.requestSubmit();
+      });
+      composer.addEventListener("submit", event => {
+        event.preventDefault();
+        const text = input.value;
+        if (send.disabled || !text.trim()) return;
+        if (socket.readyState !== WebSocket.OPEN) {
+          disconnected();
+          return;
+        }
+        send.disabled = true;
+        status.textContent = "Submitting";
+        socket.send(JSON.stringify({text}));
+        scrollToBottom();
+      });
+
+      connect();
+      scrollToBottom();
+      if (!touch) input.focus();
+    })();
+  </script>
+</body>
+</html>
+{{end}}

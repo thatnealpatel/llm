@@ -1,0 +1,100 @@
+{{define "live"}}
+{{if .BTWPending}}
+<span class="spinner btw-spinner" role="status" aria-label="/btw working"></span>
+{{end}}
+{{if .Response}}
+<article class="message assistant prose">
+  {{if .HTML}}
+  <div class="message-text markdown">{{.HTML}}</div>
+  {{else}}
+  <div class="message-text">{{.Response}}</div>
+  {{end}}
+</article>
+{{end}}
+{{with .Notice}}
+<article class="message system">
+  <div class="message-text">{{.}}</div>
+</article>
+{{end}}
+{{range .Queued}}
+<article class="message user queued">
+  <div class="message-text">{{.}}</div>
+</article>
+{{end}}
+{{end}}
+
+{{define "status"}}
+{{range .Status}}
+<span>{{.}}</span>
+{{end}}
+{{end}}
+
+{{define "agent-glyph"}}<span class="agent-glyph">{{if .Task}}◇{{else}}○{{end}}</span>{{end}}
+
+{{define "agents"}}
+{{if .Rows}}
+<ul class="agents">
+  {{range .Rows}}
+  <li class="agent {{.Status}}{{if .Depth}} sub{{end}}" style="--depth: {{.Depth}}"{{if .Key}} id="agent-{{.Key}}" tabindex="0" aria-describedby="activity-{{.Key}}"{{end}}>
+    {{template "agent-glyph" .}}
+    <span class="agent-label">{{.Label}}</span>
+    {{range .Meta}}
+    <span class="agent-meta">· {{.}}</span>
+    {{end}}
+    {{if .Key}}
+    <fieldset class="agent-preview" role="tooltip" id="activity-{{.Key}}">
+      <legend>{{template "agent-glyph" .}} {{.Label}}</legend>
+      <div class="agent-activity">{{if .Preview}}{{.Preview}}{{else}}No activity yet.{{end}}</div>
+    </fieldset>
+    {{end}}
+  </li>
+  {{end}}
+  {{with .Terminal}}
+  <li class="agent-meta">{{.}}</li>
+  {{end}}
+</ul>
+{{end}}
+{{end}}
+
+{{define "overlay"}}
+{{if .Picker}}
+<menu class="overlay">
+  <li class="overlay-title">{{.PickerTitle}}</li>
+  {{range $i, $row := .Picker.Rows}}
+  <li>
+    <button type="button" data-pick="{{$i}}"{{if eq $i $.Picker.Current}} class="current"{{end}}{{if .Disabled}} disabled{{end}}>{{.Label}}</button>
+  </li>
+  {{end}}
+  <li>
+    <button type="button" data-dismiss>Cancel</button>
+  </li>
+</menu>
+{{else if eq .Overlay "btw"}}
+<dialog aria-label="/btw">
+  <div class="overlay-text">{{.Text}}</div>
+  <button type="button" data-dismiss autofocus>Close</button>
+</dialog>
+{{else if .Text}}
+<menu class="overlay">
+  <li class="overlay-text">{{.Text}}</li>
+  <li>
+    <button type="button" data-dismiss>Close</button>
+  </li>
+</menu>
+{{else if eq .Overlay "feedback"}}
+<menu class="overlay">
+  <li class="overlay-title">feedback</li>
+  <li>Write your feedback below and send it.</li>
+  <li>
+    <button type="button" data-dismiss>Cancel</button>
+  </li>
+</menu>
+{{else if .Overlay}}
+<menu class="overlay">
+  <li class="overlay-title">{{.Overlay}} is open in the terminal</li>
+  <li>
+    <button type="button" data-dismiss>Close</button>
+  </li>
+</menu>
+{{end}}
+{{end}}

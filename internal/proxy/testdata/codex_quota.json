@@ -1,0 +1,23 @@
+{
+  "account_id": "account-123",
+  "user_id": "user-123",
+  "plan_type": "pro",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 42,
+      "limit_window_seconds": 3600,
+      "reset_after_seconds": 120,
+      "reset_at": 2000000000
+    },
+    "secondary_window": {
+      "used_percent": 5,
+      "limit_window_seconds": 86400,
+      "reset_after_seconds": 43200,
+      "reset_at": 2000043080
+    }
+  },
+  "rate_limit_reached_type": null,
+  "spend_control": null
+}

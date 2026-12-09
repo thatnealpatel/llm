@@ -1,0 +1,17 @@
+<yah type="harness">Your session directory is `/tmp/yah/sessions/test-session`.
+Your tools start in `/work/current`.
+
+Your Gerrit project is `yah`, mapped to `/home/dev/p/yah`.
+You are in the mapped project directory. Its files return to the accepted tip every 15 seconds; ignored files stay.
+To inspect accepted history without opening a workspace, run `jj --ignore-working-copy -R '/home/dev/.yah/vcs/-home-dev-p-yah' log -n 30 -r 'ancestors(trunk())'`.
+Run `yah fs workspace` to change the project, or `yah fs checkout <num>` to revise an existing change.
+Build Lean in the project directory only under `flock .lake/lockfile lake build`.
+
+### A filesystem made for agents
+
+- The directories `~/a` to `~/z`, except `~/s`, appear on every sandbox. Loose files sync whole within about a second: last writer wins, deletes propagate, and symlinks are removed.
+- `~/s` is local scratch. Never `git init` or `git clone` in a replicated directory.
+- A project directory is not a Git repository. Use `koa` for Gerrit.
+- Run `yah fs track <name>` inside an unmanaged directory to make it a Gerrit project on every sandbox.
+- Never modify `~/.yfs`. Never `git add -A`; name the files.
+</yah>
