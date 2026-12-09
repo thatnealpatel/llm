@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "message": {"type": "string", "minLength": 1},
+    "guidance": {"type": "string"},
+    "model": {"type": "string", "minLength": 1},
+    "effort": {"type": "string", "minLength": 1},
+    "recursive": {"type": "boolean"},
+    "requirement": {"type": "string", "minLength": 1},
+    "reason": {"type": "string", "minLength": 1}
+  },
+  "additionalProperties": false,
+  "if": {"required": ["requirement"]},
+  "then": {"required": ["requirement", "reason"], "maxProperties": 2},
+  "else": {"required": ["message", "guidance", "model", "effort", "recursive"], "maxProperties": 5}
+}

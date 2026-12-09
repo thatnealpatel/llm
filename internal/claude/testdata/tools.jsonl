@@ -1,0 +1,6 @@
+{"type":"user","message":{"role":"user","content":"Review task"}}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"echo hi"},"caller":{"type":"direct"}}]}}
+{"type":"user","message":{"content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"hi","is_error":false}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_2","name":"Read","input":{"file_path":"/missing"}}]}}
+{"type":"user","message":{"content":[{"tool_use_id":"toolu_2","type":"tool_result","content":[{"type":"text","text":"no such file"}],"is_error":true}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Review complete"}

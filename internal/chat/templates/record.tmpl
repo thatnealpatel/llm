@@ -1,0 +1,17 @@
+{{define "record"}}
+<article class="message {{if .User}}user{{else if .Assistant}}assistant{{if .Text}} prose{{if .Compaction}} compaction{{end}}{{if .ToolCalls}} with-tools{{end}}{{else if .ToolCalls}} tool-only{{end}}{{else}}system{{end}}" data-seq="{{.Seq}}" data-cursor="{{.Cursor}}">
+  {{if .AssistantHTML}}<div class="message-text markdown">{{.AssistantHTML}}</div>{{else}}{{with .Text}}<div class="message-text">{{.}}</div>{{end}}{{end}}
+  {{with .Interruption}}
+  <div class="message-text">{{.Reason}}</div>
+  <div class="message-text">{{if .Text}}{{.Text}}{{else if and .Message .Message.Text}}{{.Message.Text}}{{else}}{{.StreamText}}{{end}}</div>
+  {{with .Message}}{{range .ToolCalls}}<div class="message-text">{{.Name}} ({{.ID}}): {{.Input}}</div>{{end}}{{end}}
+  {{range .ToolResults}}<div class="message-text">{{.ID}} (error={{.IsError}}): {{.Output}}</div>{{end}}
+  {{end}}
+  {{range .ToolCalls}}
+  <div class="tool-summary{{if .Failed}} failed{{end}}" aria-label="{{if .Failed}}failed{{else}}completed{{end}} tool call"{{if .Detail}} tabindex="0" aria-describedby="{{.PopupID}}"{{end}}>
+    <div class="tool-line"><span class="tool-verb">{{.Verb}}</span>{{if .Detail}}{{if .Bare}} <span class="tool-detail">{{.Detail}}</span>{{else}}<span class="tool-punctuation">(</span><span class="tool-detail">{{.Detail}}</span><span class="tool-punctuation">)</span>{{end}}{{end}}</div>
+    {{if .Detail}}<span class="tool-popup" id="{{.PopupID}}" role="tooltip">{{.Detail}}</span>{{end}}
+  </div>
+  {{end}}
+</article>
+{{end}}

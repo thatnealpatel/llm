@@ -1,0 +1,31 @@
+{"resourceLogs":[{
+  "scopeLogs":[{"logRecords":[
+    {
+      "timeUnixNano":"978307200123456789",
+      "observedTimeUnixNano":"978307200350000000",
+      "body":{"stringValue":"claude_code.api_request"},
+      "attributes":[
+        {"key":"event.name","value":{"stringValue":"api_request"}},
+        {"key":"session.id","value":{"stringValue":"00000000-0000-4000-8000-000000000001"}},
+        {"key":"prompt.id","value":{"stringValue":"00000000-0000-4000-8000-000000000002"}},
+        {"key":"request_id","value":{"stringValue":"req_test"}},
+        {"key":"model","value":{"stringValue":"claude-haiku-5-5"}},
+        {"key":"speed","value":{"stringValue":"normal"}},
+        {"key":"effort","value":{"stringValue":"medium"}},
+        {"key":"query_source","value":{"stringValue":"sdk"}},
+        {"key":"input_tokens","value":{"intValue":2}},
+        {"key":"output_tokens","value":{"intValue":4}},
+        {"key":"cache_read_tokens","value":{"intValue":11138}},
+        {"key":"cache_creation_tokens","value":{"intValue":9290}},
+        {"key":"cache_creation_5m_tokens","value":{"intValue":0}},
+        {"key":"cache_creation_1h_tokens","value":{"intValue":9290}},
+        {"key":"cost_usd","value":{"doubleValue":0.00197158}},
+        {"key":"cost_usd_micros","value":{"intValue":1972}},
+        {"key":"ttft_ms","value":{"intValue":1365}},
+        {"key":"duration_ms","value":{"intValue":1378}}
+      ]
+    },
+    {"body":{"stringValue":"claude_code.assistant_response"},"attributes":[{"key":"response","value":{"stringValue":"private-response"}}]},
+    {"attributes":[{"key":"event.name","value":{"stringValue":"api_request"}}]}
+  ]}]
+}]}
