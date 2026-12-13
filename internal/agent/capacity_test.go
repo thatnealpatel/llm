@@ -10,8 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 func capacityDelta(t *testing.T, a *Agent, delta int) {
@@ -92,7 +92,7 @@ func TestCapacityDescendantTaskLifecycle(t *testing.T) {
 		releaseDescendants := sync.OnceFunc(func() { close(release) })
 		defer releaseRoot()
 		defer releaseDescendants()
-		worker := newLaneTool("hold", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 			<-ctx.Done()
 			cancelled <- struct{}{}
 			if toolOwner(ctx).parent == nil {
@@ -103,7 +103,7 @@ func TestCapacityDescendantTaskLifecycle(t *testing.T) {
 			return tools.Result{Error: context.Cause(ctx)}
 		})
 		foregroundStarted := make(chan struct{})
-		foreground := newLaneTool("foreground", false, func(ctx context.Context, _ jsontext.Value) tools.Result {
+		foreground := newLaneTool("foreground", func(ctx context.Context, _ jsontext.Value) tools.Result {
 			close(foregroundStarted)
 			<-ctx.Done()
 			return tools.Result{Error: context.Cause(ctx)}
@@ -114,26 +114,21 @@ func TestCapacityDescendantTaskLifecycle(t *testing.T) {
 			Input: jsontext.Value(`{}`),
 		}
 		provider := &laneProvider{responses: []*llm.Response{{ToolCalls: []llm.ToolCall{call}, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}}}}
-		root := startLaneAgent(t, Params{Tools: []tools.Tool{worker, foreground},
+		root := startLaneAgent(t, Params{Tools: []tools.Tool{worker, foreground, tools.TaskTool()},
 			HTTPClient: testClient(t, scriptHandler{complete: provider.respond})})
 		child := startLaneAgent(t, Params{
 			Parent: root.agent,
-			Tools:  []tools.Tool{worker},
+			Tools:  []tools.Tool{worker, tools.TaskTool()},
 			ID:     "child",
 		})
 		grandchild := startLaneAgent(t, Params{
 			Parent: child.agent,
-			Tools:  []tools.Tool{worker},
+			Tools:  []tools.Tool{worker, tools.TaskTool()},
 			ID:     "grandchild",
 		})
 		owners := []*Agent{root.agent, child.agent, grandchild.agent}
 		for i := range 17 {
-			if response := laneTask(t, owners[i%3], tools.TaskRequest{
-				Op:             "start",
-				Tool:           "hold",
-				Slug:           fmt.Sprint(i),
-				TimeoutSeconds: new(0),
-			}); response.Error != nil {
+			if response := laneBash(t, owners[i%3], fmt.Sprint(i), "hold", new(0)); response.Error != nil {
 				t.Fatalf("start task %d: %v", i, response.Error)
 			}
 		}
@@ -148,7 +143,7 @@ func TestCapacityDescendantTaskLifecycle(t *testing.T) {
 		<-foregroundStarted
 		synctest.Wait()
 		for i := range 17 {
-			if response := laneTask(t, owners[i%3], tools.TaskRequest{Op: "cancel", Slug: fmt.Sprint(i)}); response.Error != nil {
+			if response := laneTask(t, owners[i%3], tools.TaskRequest{Op: "cancel", Target: fmt.Sprint(i)}); response.Error != nil {
 				t.Fatalf("cancel task %d: %v", i, response.Error)
 			}
 		}
@@ -223,7 +218,7 @@ func TestCapacityAdvisoryYieldedMainDelivery(t *testing.T) {
 	}
 	found := 0
 	for _, message := range requests[1].Messages {
-		if strings.Contains(message.Text, "Capacity advisory: 32 subagent slots occupied and 0 live background tool_task entries") {
+		if strings.Contains(message.Text, "Capacity advisory: 32 subagent slots occupied and 0 live background commands") {
 			found++
 		}
 	}

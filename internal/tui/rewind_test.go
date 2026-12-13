@@ -11,13 +11,13 @@ import (
 	"testing/synctest"
 
 	"github.com/google/uuid"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 func userMsg(text string) jsontext.Value {

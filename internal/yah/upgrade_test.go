@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/mirror"
-	"patel.codes/yah/internal/yahd"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/mirror"
+	"patel.codes/llm/internal/yahd"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
 	"tailscale.com/types/views"
@@ -557,7 +557,7 @@ func installReleaseFixture(t *testing.T, root string) {
 	if err := mirror.Install(root, mirror.Upload{
 		Version: "v1.2.3",
 		Info:    []byte(`{"Version":"v1.2.3","Time":"2026-09-10T00:00:00Z"}`),
-		Mod:     []byte("module patel.codes/yah\n"),
+		Mod:     []byte("module patel.codes/llm\n"),
 		Zip:     []byte("archive"),
 	}); err != nil {
 		t.Fatalf("install release fixture: %v", err)
@@ -624,8 +624,8 @@ func TestAvailableClassifiesRemoteRelease(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				suffix := strings.TrimPrefix(r.URL.Path, "/patel.codes/yah/@v/v1.2.3")
-				if r.URL.Path == "/patel.codes/yah/@v/list" {
+				suffix := strings.TrimPrefix(r.URL.Path, "/patel.codes/llm/@v/v1.2.3")
+				if r.URL.Path == "/patel.codes/llm/@v/list" {
 					suffix = "list"
 				}
 				for _, missing := range test.missing {
@@ -650,7 +650,7 @@ func TestAvailableClassifiesRemoteRelease(t *testing.T) {
 				case ".info":
 					_, _ = fmt.Fprint(w, `{"Version":"v1.2.3","Time":"2026-09-10T00:00:00Z"}`)
 				case ".mod":
-					_, _ = fmt.Fprint(w, "module patel.codes/yah\n")
+					_, _ = fmt.Fprint(w, "module patel.codes/llm\n")
 				case ".zip":
 					w.Header().Set("Content-Length", "100")
 				case "list":
@@ -723,7 +723,7 @@ func releaseRepository(t *testing.T) (string, string) {
 	gitRun(t, source, "config", "user.email", "release@example.invalid")
 	gitRun(t, source, "config", "commit.gpgsign", "false")
 	gitRun(t, source, "config", "tag.gpgsign", "false")
-	writeReleaseFile(t, source, "go.mod", "module patel.codes/yah\n")
+	writeReleaseFile(t, source, "go.mod", "module patel.codes/llm\n")
 	writeReleaseFile(t, source, "yah.go", "package yah\n")
 	writeReleaseFile(t, source, ".gitignore", ".jj/\nignored\n")
 	gitRun(t, source, "add", ".")
@@ -733,6 +733,25 @@ func releaseRepository(t *testing.T) (string, string) {
 	writeReleaseFile(t, source, ".jj/repo/store", "local jj metadata\n")
 	writeReleaseFile(t, source, "ignored", "not release source\n")
 	return source, remote
+}
+
+type upgradeDeadlineTransport struct {
+	t *testing.T
+	http.RoundTripper
+}
+
+func (tr upgradeDeadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	want := 30 * time.Second
+	if req.Method == http.MethodPost && req.URL.Path == "/" {
+		want = 2 * time.Minute
+	} else if req.URL.Path == "/yetwork/peers" {
+		want = 6 * time.Second
+	}
+	deadline, ok := req.Context().Deadline()
+	if left := time.Until(deadline); !ok || left > want || left < want-time.Second {
+		tr.t.Errorf("%s %s: time left %v, want about %v", req.Method, req.URL, left, want)
+	}
+	return tr.RoundTripper.RoundTrip(req)
 }
 
 func TestUpgradePublishesTaggedReleaseBeforeTriggering(t *testing.T) {
@@ -778,7 +797,7 @@ func TestUpgradePublishesTaggedReleaseBeforeTriggering(t *testing.T) {
 					}
 					uploader.ServeHTTP(w, r)
 				case "9998":
-					if _, err := os.Stat(filepath.Join(root, "patel.codes", "yah", "@v", "v1.2.3.zip")); err != nil {
+					if _, err := os.Stat(filepath.Join(root, "patel.codes", "llm", "@v", "v1.2.3.zip")); err != nil {
 						t.Errorf("host triggered before release publication: %v", err)
 					}
 					if r.URL.Path == "/upgrade" {
@@ -801,11 +820,10 @@ func TestUpgradePublishesTaggedReleaseBeforeTriggering(t *testing.T) {
 			}))
 			t.Chdir(source)
 			var output bytes.Buffer
-			client := &upgradeClient{
-				http:      server.Client(),
-				tailscale: &upgradeInventory{status: fleetInventory()},
-				output:    &output,
-			}
+			client := newUpgradeClient()
+			client.http.Transport = upgradeDeadlineTransport{t, server.Client().Transport}
+			client.tailscale = &upgradeInventory{status: fleetInventory()}
+			client.output = &output
 			err := client.upgrade(t.Context(), []string{"v1.2.3"})
 			phases := []string{"checking release v1.2.3", "generating release v1.2.3 from tag", "pushing release tag v1.2.3"}
 			if !test.pushFails {
@@ -859,7 +877,7 @@ func TestUpgradePublishesTaggedReleaseBeforeTriggering(t *testing.T) {
 			if !bytes.Equal(gotTag, wantTag) {
 				t.Errorf("remote tag = %q, want %q", gotTag, wantTag)
 			}
-			archive, err := zip.OpenReader(filepath.Join(root, "patel.codes", "yah", "@v", "v1.2.3.zip"))
+			archive, err := zip.OpenReader(filepath.Join(root, "patel.codes", "llm", "@v", "v1.2.3.zip"))
 			if err != nil {
 				t.Fatalf("read module archive: %v", err)
 			}
@@ -875,9 +893,9 @@ func TestUpgradePublishesTaggedReleaseBeforeTriggering(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read archived source: %v", err)
 				}
-				files[strings.TrimPrefix(file.Name, "patel.codes/yah@v1.2.3/")] = string(body)
+				files[strings.TrimPrefix(file.Name, "patel.codes/llm@v1.2.3/")] = string(body)
 			}
-			wantFiles := map[string]string{"go.mod": "module patel.codes/yah\n", "yah.go": "package yah\n", ".gitignore": ".jj/\nignored\n"}
+			wantFiles := map[string]string{"go.mod": "module patel.codes/llm\n", "yah.go": "package yah\n", ".gitignore": ".jj/\nignored\n"}
 			if !reflect.DeepEqual(files, wantFiles) {
 				t.Errorf("archive files = %v, want only tagged files %v", files, wantFiles)
 			}

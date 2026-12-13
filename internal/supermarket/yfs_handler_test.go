@@ -24,8 +24,8 @@ import (
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 type yfsWhoIsFunc func(context.Context, string) (*apitype.WhoIsResponse, error)

@@ -12,8 +12,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestRegistrySubagentLabelIncludesSlugAndEffort(t *testing.T) {
@@ -1339,6 +1340,43 @@ func TestRegistryPreparingSubagentBecomesExecutingInPlace(t *testing.T) {
 	}).subPanel()
 	if want := styleAgentLabel.Bold(true).Render("worker (high)"); !strings.Contains(panel, want) {
 		t.Errorf("panel = %q, want bold label %q", panel, want)
+	}
+}
+
+func TestUnregisteredToolInChildPreviews(t *testing.T) {
+	m := newTestModel(t)
+	m.tools = map[string]tools.Display{"tool_subagent": {Verb: "subagent"}}
+	for _, id := range []string{"native", "child"} {
+		m, _ = updateModel(m, agent.SubagentEvent{
+			Phase: agent.SubagentStarted,
+			ID:    id,
+			Slug:  id,
+		})
+	}
+	m, _ = updateModel(m, agent.ToolEvent{
+		Phase:   agent.ToolStart,
+		AgentID: "native",
+		Name:    "Bash",
+	})
+	ev := agent.ToolEvent{
+		Phase:        agent.ToolStart,
+		AgentID:      "child",
+		CallID:       "call",
+		Name:         "tool_subagent",
+		Unregistered: true,
+	}
+	m, _ = updateModel(m, ev)
+	rows := m.live().Rows
+	if got, want := rows[1].Preview, "→ Bash"; got != want {
+		t.Errorf("native preview = %q, want %q", got, want)
+	}
+	if got, want := rows[2].Preview, `→ unregistered tool: "tool_subagent"`; got != want {
+		t.Errorf("child preview on start = %q, want %q", got, want)
+	}
+	ev.Phase, ev.Terminal.Outcome = agent.ToolDone, agent.OutcomeError
+	m, _ = updateModel(m, ev)
+	if got, want := m.live().Rows[2].Preview, `✗ unregistered tool: "tool_subagent"`; got != want {
+		t.Errorf("child preview on done = %q, want %q", got, want)
 	}
 }
 

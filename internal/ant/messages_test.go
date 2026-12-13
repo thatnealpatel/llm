@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 func toolStream() string {

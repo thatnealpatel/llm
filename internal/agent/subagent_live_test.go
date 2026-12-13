@@ -12,21 +12,22 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestAcceptedChildWaitsForOrdinaryCompaction(t *testing.T) {
 	home, workspace, location := newLaneYFSWorkspace(t)
 	synctest.Test(t, func(t *testing.T) {
 		provider := &laneMidturnProvider{
-			continued: make(chan struct{}),
-			release:   make(chan struct{}),
-			toolName:  tools.MessageName,
-			toolInput: jsontext.Value(`{"target":"parent","body":"progress"}`),
+			inputTokens: 265_000,
+			continued:   make(chan struct{}),
+			release:     make(chan struct{}),
+			toolName:    tools.TaskName,
+			toolInput:   jsontext.Value(`{"op":"message","target":"parent","body":"progress"}`),
 		}
 		compactionRelease := make(chan struct{})
 		curator := &laneCompactionProvider{
@@ -56,7 +57,7 @@ func TestAcceptedChildWaitsForOrdinaryCompaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render workspace context: %v", err)
 		}
-		result := runLaneSubagent(t, fixture, map[string]any{"directory": workspace, "intent": "Complete the assignment", "slug": "worker", "message": strings.Repeat(" x", 265_000)})
+		result := runLaneSubagent(t, fixture, map[string]any{"directory": workspace, "intent": "Complete the assignment", "slug": "worker", "message": "report progress"})
 		if result.Error != nil {
 			t.Fatalf("start subagent: %v", result.Error)
 		}
@@ -279,7 +280,7 @@ func TestCancelledChildPersistsTerminalBeforeHandoff(t *testing.T) {
 		if got, want := waitLaneSubagentHandoff(t, fixture).SenderSlug, "cancelled"; got != want {
 			t.Errorf("waiting notification sender = %q, want %q", got, want)
 		}
-		if response := fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "cancel", Slug: "cancelled"}); response.Error != nil {
+		if response := fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "cancel", Target: "cancelled"}); response.Error != nil {
 			t.Fatalf("cancel subagent: %v", response.Error)
 		}
 		finished := waitLaneSubagentEventFor(t, events, SubagentFinished, "", "")
@@ -289,7 +290,7 @@ func TestCancelledChildPersistsTerminalBeforeHandoff(t *testing.T) {
 		if got, want := NewWorkTree(fixture.running.agent).LiveWork(t.Context()).Subagents, 1; got != want {
 			t.Errorf("subagents during terminal handoff = %d, want %d", got, want)
 		}
-		inspect := fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Slug: "cancelled"})
+		inspect := fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Target: "cancelled"})
 		if inspect.Error != nil {
 			t.Fatalf("inspect finalizing subagent: %v", inspect.Error)
 		}
@@ -337,7 +338,7 @@ func TestCancelledChildPersistsTerminalBeforeHandoff(t *testing.T) {
 		if got, want := NewWorkTree(fixture.running.agent).LiveWork(t.Context()).Subagents, 0; got != want {
 			t.Errorf("subagents after handoff = %d, want %d", got, want)
 		}
-		inspect = fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Slug: "cancelled"})
+		inspect = fixture.running.agent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Target: "cancelled"})
 		if inspect.Error != nil {
 			t.Fatalf("inspect after subagent handoff: %v", inspect.Error)
 		}
@@ -588,10 +589,11 @@ func TestChildTerminalFailureIsLocalToChild(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &laneMidturnProvider{
-			continued: make(chan struct{}),
-			release:   make(chan struct{}),
-			toolName:  tools.MessageName,
-			toolInput: jsontext.Value(`{"target":"parent","body":"progress"}`),
+			inputTokens: 265_000,
+			continued:   make(chan struct{}),
+			release:     make(chan struct{}),
+			toolName:    tools.TaskName,
+			toolInput:   jsontext.Value(`{"op":"message","target":"parent","body":"progress"}`),
 		}
 		compactionRelease := make(chan struct{})
 		curator := &laneCompactionProvider{gates: []<-chan struct{}{compactionRelease}, started: make(chan int, 1)}
@@ -602,7 +604,7 @@ func TestChildTerminalFailureIsLocalToChild(t *testing.T) {
 			}
 			return provider.respond(ctx, request)
 		}}, scriptHandler{complete: curator.respond}, func(event Event) { events <- event }, nil)
-		result := runLaneSubagent(t, fixture, map[string]any{"directory": ".", "intent": "Complete the assignment", "slug": "worker", "message": strings.Repeat(" x", 265_000)})
+		result := runLaneSubagent(t, fixture, map[string]any{"directory": ".", "intent": "Complete the assignment", "slug": "worker", "message": "report progress"})
 		if result.Error != nil {
 			t.Fatalf("start subagent: %v", result.Error)
 		}

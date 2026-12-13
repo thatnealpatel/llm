@@ -7,12 +7,12 @@ import (
 	"strings"
 
 	"golang.org/x/mod/module"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (
 	moduleRelayPrefix = "/mod/"
-	yahModulePath     = "patel.codes/yah"
+	yahModulePath     = "patel.codes/llm"
 )
 
 type moduleRelay struct {

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 // Analyzer flags compact keyed struct

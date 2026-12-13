@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestMentionedIssueNumbers(t *testing.T) {

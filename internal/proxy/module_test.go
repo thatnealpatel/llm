@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func configuredModuleProxy(t *testing.T, mirrorURL string, client *http.Client) *proxy {
@@ -36,7 +36,7 @@ func TestModuleRelayTargetsConfiguredMirrorWithoutAuth(t *testing.T) {
 	}))
 	p := configuredModuleProxy(t, "http://mirror.example/base", server.Client())
 
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.zip", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.zip", nil)
 	r.Header.Set("Authorization", "Bearer client-secret")
 	r.Header.Set("Cookie", "session=client-secret")
 	r.Header.Set("Proxy-Authorization", "Basic client-secret")
@@ -51,7 +51,7 @@ func TestModuleRelayTargetsConfiguredMirrorWithoutAuth(t *testing.T) {
 	if upstream == nil {
 		t.Fatalf("upstream request = nil, want request")
 	}
-	if got, want := "http://"+upstream.Host+upstream.URL.RequestURI(), "http://mirror.example/base/patel.codes/yah/@v/v1.2.3.zip"; got != want {
+	if got, want := "http://"+upstream.Host+upstream.URL.RequestURI(), "http://mirror.example/base/patel.codes/llm/@v/v1.2.3.zip"; got != want {
 		t.Errorf("upstream URL = %q, want %q", got, want)
 	}
 	for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization", "Forwarded", "X-Forwarded-For"} {
@@ -77,12 +77,12 @@ func TestModuleRelayAllowsGoProxyPathsAndMethods(t *testing.T) {
 		method string
 		path   string
 	}{
-		{"List", http.MethodGet, "/mod/patel.codes/yah/@v/list"},
-		{"Latest", http.MethodGet, "/mod/patel.codes/yah/@latest"},
-		{"Info", http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.info"},
-		{"Mod", http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.mod"},
-		{"Zip", http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.zip"},
-		{"Head", http.MethodHead, "/mod/patel.codes/yah/@v/v1.2.3.zip"},
+		{"List", http.MethodGet, "/mod/patel.codes/llm/@v/list"},
+		{"Latest", http.MethodGet, "/mod/patel.codes/llm/@latest"},
+		{"Info", http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.info"},
+		{"Mod", http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.mod"},
+		{"Zip", http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.zip"},
+		{"Head", http.MethodHead, "/mod/patel.codes/llm/@v/v1.2.3.zip"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -111,13 +111,13 @@ func TestModuleRelayRejectsOtherRequests(t *testing.T) {
 		status int
 	}{
 		{"OtherModule", http.MethodGet, "/mod/example.com/other/@v/list", http.StatusNotFound},
-		{"Submodule", http.MethodGet, "/mod/patel.codes/yah/sub/@v/list", http.StatusNotFound},
-		{"MissingOperation", http.MethodGet, "/mod/patel.codes/yah", http.StatusNotFound},
-		{"UnknownOperation", http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.txt", http.StatusNotFound},
-		{"InvalidVersion", http.MethodGet, "/mod/patel.codes/yah/@v/latest.zip", http.StatusNotFound},
-		{"Query", http.MethodGet, "/mod/patel.codes/yah/@v/list?module=example.com/other", http.StatusBadRequest},
-		{"Post", http.MethodPost, "/mod/patel.codes/yah/@v/list", http.StatusMethodNotAllowed},
-		{"Delete", http.MethodDelete, "/mod/patel.codes/yah/@latest", http.StatusMethodNotAllowed},
+		{"Submodule", http.MethodGet, "/mod/patel.codes/llm/sub/@v/list", http.StatusNotFound},
+		{"MissingOperation", http.MethodGet, "/mod/patel.codes/llm", http.StatusNotFound},
+		{"UnknownOperation", http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.txt", http.StatusNotFound},
+		{"InvalidVersion", http.MethodGet, "/mod/patel.codes/llm/@v/latest.zip", http.StatusNotFound},
+		{"Query", http.MethodGet, "/mod/patel.codes/llm/@v/list?module=example.com/other", http.StatusBadRequest},
+		{"Post", http.MethodPost, "/mod/patel.codes/llm/@v/list", http.StatusMethodNotAllowed},
+		{"Delete", http.MethodDelete, "/mod/patel.codes/llm/@latest", http.StatusMethodNotAllowed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -145,7 +145,7 @@ func TestModuleRelayPreservesFallbackStatusesAndReportsUpstreamFailure(t *testin
 			}))
 			p := configuredModuleProxy(t, "https://mirror.example", server.Client())
 			w := httptest.NewRecorder()
-			p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.mod", nil), "sandbox-1")
+			p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.mod", nil), "sandbox-1")
 			if got := w.Code; got != status {
 				t.Errorf("status = %d, want %d", got, status)
 			}
@@ -155,14 +155,14 @@ func TestModuleRelayPreservesFallbackStatusesAndReportsUpstreamFailure(t *testin
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	p := configuredModuleProxy(t, "https://mirror.example", server.Client())
 	w := httptest.NewRecorder()
-	p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/list", nil), "sandbox-1")
+	p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/list", nil), "sandbox-1")
 	if got, want := w.Code, http.StatusBadGateway; got != want {
 		t.Errorf("transport failure status = %d, want %d", got, want)
 	}
 
 	disabled := newTestProxy(t)
 	w = httptest.NewRecorder()
-	disabled.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/list", nil))
+	disabled.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/list", nil))
 	if got, want := w.Code, http.StatusServiceUnavailable; got != want {
 		t.Errorf("disabled status = %d, want %d", got, want)
 	}
@@ -202,7 +202,7 @@ func TestModuleRelayStreamsResponse(t *testing.T) {
 			}
 		}))
 		p := configuredModuleProxy(t, "https://mirror.example", server.Client())
-		p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.zip", nil), "sandbox-1")
+		p.servePeer(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.zip", nil), "sandbox-1")
 		if got, want := w.status, http.StatusOK; got != want {
 			t.Errorf("status = %d, want %d", got, want)
 		}
@@ -226,7 +226,7 @@ func TestModuleRelayReturnsRawRedirect(t *testing.T) {
 		}))
 		p := configuredModuleProxy(t, "https://mirror.example", server.Client())
 		response := httptest.NewRecorder()
-		p.servePeer(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/yah/@v/v1.2.3.mod", nil), "sandbox-1")
+		p.servePeer(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mod/patel.codes/llm/@v/v1.2.3.mod", nil), "sandbox-1")
 		if got, want := calls, 1; got != want {
 			t.Errorf("upstream calls = %d, want %d", got, want)
 		}

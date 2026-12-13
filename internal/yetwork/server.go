@@ -14,8 +14,8 @@ import (
 
 	"tailscale.com/client/local"
 
-	"patel.codes/yah/internal/machine"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/machine"
+	"patel.codes/llm/internal/security"
 )
 
 // YetworkServer serves separate trusted

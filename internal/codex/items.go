@@ -5,9 +5,9 @@ import (
 	"encoding/json/v2"
 	"strings"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 const (
@@ -127,9 +127,9 @@ func buildTools(defs []llm.ToolDef) []wireTool {
 
 func strictTool(name string) bool {
 	switch name {
-	case tools.EditName, tools.WriteName, tools.BashName,
+	case tools.EditName, tools.WriteName,
 		tools.FetchName, tools.ArxivName, tools.BugReportName,
-		tools.MessageName, tools.NudgeName:
+		tools.NudgeName:
 		return true
 	default:
 		return false

@@ -9,7 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"patel.codes/yah/internal/debug"
+	"patel.codes/llm/internal/debug"
 )
 
 type feedbackSentMsg struct {

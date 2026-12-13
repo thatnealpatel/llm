@@ -15,15 +15,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"patel.codes/yah/internal/ant"
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/prompt"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/ant"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/prompt"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yfs"
 )
 
 var (
@@ -55,6 +55,10 @@ type ToolEvent struct {
 	// dispatch identity of the call's owner.
 	AgentID  string
 	TaskSlug string
+
+	// Unregistered marks a call absent from
+	// the calling yah agent's tools.
+	Unregistered bool
 
 	Name      string
 	Detail    string
@@ -379,6 +383,18 @@ func registerTool(tool tools.Tool) registeredTool {
 	return registeredTool{tool: tool, spillThreshold: threshold}
 }
 
+func (a *Agent) ToolDisplays() map[string]tools.Display {
+	displays := make(map[string]tools.Display, len(a.tools))
+	for _, registered := range a.tools {
+		def := registered.tool.Definition()
+		displays[def.Name] = tools.Display{
+			Verb:      def.Verb,
+			Formatter: def.Formatter,
+		}
+	}
+	return displays
+}
+
 func New(ctx context.Context, p *Params) (*Agent, error) {
 	root := p.Root
 	if root == "" {
@@ -434,8 +450,8 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		feedbackURL:             p.FeedbackURL,
 		claudeQuotaURL:          p.ClaudeQuotaURL,
 		recursive:               p.Recursive,
-		sessSpeedMode:           p.RecursiveSpeedMode,
-		sessSpeedRecursive:      p.RecursiveSpeedMode != llm.Standard,
+		sessSpeedMode:           p.SpeedMode,
+		sessSpeedRecursive:      p.SpeedRecursive,
 		responsesConversationID: codex.ConversationID(p.SessionID, p.ID),
 		tools:                   registered,
 		scope:                   tools.NewScope(root),
@@ -469,8 +485,8 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		cancelSignal:            make(chan error, 1),
 		inbox:                   make(chan any),
 	}
-	if p.ForkSession {
-		a.sessSpeedMode, a.sessSpeedRecursive = p.SpeedMode, p.SpeedRecursive
+	if p.RecursiveSpeedMode != llm.Standard {
+		a.sessSpeedMode, a.sessSpeedRecursive = p.RecursiveSpeedMode, true
 	}
 	if err := a.prepareRuntime(ctx, inference); err != nil {
 		return nil, err
@@ -539,6 +555,24 @@ func (a *Agent) newHelper(ctx context.Context, p Params) (*Agent, error) {
 
 func (a *Agent) Run(ctx context.Context) error {
 	return a.run(ctx)
+}
+
+// ParseFastMode parses a YAH_FAST_MODE value.
+func ParseFastMode(s string) (llm.SpeedMode, bool, error) {
+	switch s {
+	case "":
+		return llm.Standard, false, nil
+	case "fast:main":
+		return llm.Fast, false, nil
+	case "fast:all":
+		return llm.Fast, true, nil
+	case "ultrafast:main":
+		return llm.UltraFast, false, nil
+	case "ultrafast:all":
+		return llm.UltraFast, true, nil
+	default:
+		return llm.Standard, false, fmt.Errorf("YAH_FAST_MODE: invalid value %q (want fast:main, fast:all, ultrafast:main, or ultrafast:all)", s)
+	}
 }
 
 // ParseMainAgentTimeout parses the YAH_MAIN_AGENT_TIMEOUT
@@ -923,8 +957,10 @@ func (a *Agent) run(ctx context.Context) error {
 			event.response <- a.cancelScope(event.scope)
 
 		// Task and child requests.
-		case *taskOpRequest:
-			a.handleTaskOp(workCtx, event)
+		case *startBashRequest:
+			event.response <- a.startBash(workCtx, event.call)
+		case *taskTailRequest:
+			event.response <- a.taskTail(event.task)
 		case *taskListRequest:
 			a.handleTaskList(event)
 		case *childrenRequest:
@@ -989,8 +1025,8 @@ func (a *Agent) run(ctx context.Context) error {
 					a.publishEvent(Event{Kind: EventTool, Tool: event.event})
 					a.appendBus(BusMessage{
 						Role:       llm.RoleSystem,
-						Content:    taskResultContent(task.call.slug, task.call.name, event.completed.terminal, event.completed.result),
-						SenderSlug: task.call.slug,
+						Content:    taskResultContent(slug, task.call.Tool, event.completed.terminal, event.completed.result),
+						SenderSlug: slug,
 					})
 					delete(a.tasks, slug)
 					a.reportTaskDelta(-1)
@@ -1801,100 +1837,36 @@ func (a *Agent) childrenBySlug(slug string) []*Agent {
 	return matches
 }
 
-// handleTaskOp answers the tool_task ops the owner completes by itself and
-// replies exactly once on the request's own channel. Every refusal happens
-// before a worker exists, so the task map is left untouched.
-func (a *Agent) handleTaskOp(workCtx context.Context, event *taskOpRequest) {
-	request := event.task
-	request.Input = slices.Clone(request.Input)
-	switch request.Op {
-	case "start":
-		// A draining or failed owner admits no task.
-		if err := a.canAdmit(); err != nil {
-			event.response <- tools.TaskResponse{
-				Error: err,
-			}
-			return
-		}
-		// The breadth cap bounds live workers.
-		if len(a.tasks) >= taskBreadthCap {
-			event.response <- tools.TaskResponse{
-				Error: fmt.Errorf("%w (%d); wait for a running task to finish or cancel one", errTaskLimit, taskBreadthCap),
-			}
-			return
-		}
-		// The slug keys the task map, so it is unique.
-		if _, exists := a.tasks[request.Slug]; exists {
-			event.response <- tools.TaskResponse{
-				Error: fmt.Errorf("%w: %q", errDuplicateTaskSlug, request.Slug),
-			}
-			return
-		}
-		// Only a registered background tool is taskable.
-		resolved := findRegisteredTool(a.tools, request.Tool)
-		if resolved == nil {
-			event.response <- tools.TaskResponse{
-				Error: fmt.Errorf("unknown tool: %s", request.Tool),
-			}
-			return
-		}
-		if !taskable(resolved.tool) {
-			event.response <- tools.TaskResponse{
-				Error: fmt.Errorf("tool %q: %w", request.Tool, errNotTaskable),
-			}
-			return
-		}
-		input := request.Input
-		if input == nil {
-			input = jsontext.Value(`{}`)
-		}
-		timeout := taskTimeout(request.TimeoutSeconds)
-		treq := toolRequest{
-			AgentID: a.id,
-			Tool:    request.Tool,
-			Input:   input,
-			Timeout: timeout,
-		}
-		call := newToolCall(treq.AgentID, request.Slug, request.Tool, input, timeout)
-		run, cancel, stopTimeout := toolContext(workCtx, timeout)
-		// The map entry is the join condition,
-		// so it exists before the worker can
-		// finish.
-		a.tasks[request.Slug] = &taskState{
-			call:   call,
-			cancel: cancel,
-		}
-		a.reportTaskDelta(1)
-		executor := newToolExecutor(a, a.newTurnInput())
-		start := executor.toolEvent(call, ToolStart, "", completedToolCall{})
-		a.publishEvent(Event{
-			Kind: EventTool,
-			Tool: start,
-		})
-		// The worker owns run from here and reports back through the
-		// inbox.
-		go executor.runTaskWorker(run, cancel, stopTimeout, treq, call)
-		event.response <- tools.TaskResponse{}
-	case "tail":
-		// tail reads the worker's progress ring.
-		task := a.tasks[request.Slug]
-		if task == nil {
-			event.response <- tools.TaskResponse{
-				Error: fmt.Errorf("%w: %s", errNoTask, request.Slug),
-			}
-			return
-		}
-		lines := 20
-		if request.Lines != nil && *request.Lines > 0 {
-			lines = *request.Lines
-		}
-		output := strings.Join(task.tail(lines), "\n")
-		event.response <- tools.TaskResponse{Output: output}
-	default:
-		event.response <- tools.TaskResponse{
-			Error: fmt.Errorf("unknown op: %q", request.Op),
-		}
+func (a *Agent) startBash(workCtx context.Context, call toolCall) error {
+	if err := a.canAdmit(); err != nil {
+		return err
 	}
+	if len(a.tasks) >= taskBreadthCap {
+		return fmt.Errorf("%w (%d); wait for a running task to finish or cancel one", errTaskLimit, taskBreadthCap)
+	}
+	slug := call.bash.Background
+	if _, exists := a.tasks[slug]; exists {
+		return fmt.Errorf("%w: %q", errDuplicateTaskSlug, slug)
+	}
+	run, cancel, stopTimeout := toolContext(workCtx, call.bash.Timeout)
+	a.tasks[slug] = &taskState{call: call, cancel: cancel}
+	a.reportTaskDelta(1)
+	executor := newToolExecutor(a, a.newTurnInput())
+	a.publishEvent(Event{Kind: EventTool, Tool: executor.toolEvent(call, ToolStart, "", completedToolCall{})})
+	go executor.runTaskWorker(run, cancel, stopTimeout, call)
+	return nil
+}
+
+func (a *Agent) taskTail(request tools.TaskRequest) tools.TaskResponse {
+	task := a.tasks[request.Target]
+	if task == nil {
+		return tools.TaskResponse{Error: fmt.Errorf("%w: %s", errNoTask, request.Target)}
+	}
+	lines := request.Lines
+	if lines <= 0 {
+		lines = 20
+	}
+	return tools.TaskResponse{Output: strings.Join(task.tail(lines), "\n")}
 }
 
 // handleTaskList answers the tool_task ops whose result
@@ -1911,10 +1883,10 @@ func (a *Agent) handleTaskList(event *taskListRequest) {
 			children:   make([]*Agent, 0, len(a.children)),
 			entries:    make([]tools.TaskListEntry, 0, len(a.tasks)),
 		}
-		for _, task := range a.tasks {
+		for slug, task := range a.tasks {
 			reported.entries = append(reported.entries, tools.TaskListEntry{
-				Slug:    task.call.slug,
-				Tool:    task.call.name,
+				Slug:    slug,
+				Tool:    task.call.Tool,
 				Started: task.call.started,
 			})
 		}
@@ -1927,21 +1899,21 @@ func (a *Agent) handleTaskList(event *taskListRequest) {
 		// caller cancels the children it
 		// reports.
 		tasks := 0
-		if task := a.tasks[request.Slug]; task != nil && !task.cancelled {
+		if task := a.tasks[request.Target]; task != nil && !task.cancelled {
 			task.cancelled = true
 			task.cancel(errTaskCancelled)
 			tasks = 1
 		}
 		event.response <- taskChildren{
-			children:   a.childrenBySlug(request.Slug),
-			background: a.backgroundChildrenBySlug(request.Slug),
+			children:   a.childrenBySlug(request.Target),
+			background: a.backgroundChildrenBySlug(request.Target),
 			tasks:      tasks,
 		}
 	case "inspect":
 		// inspect reports the children of one slug.
 		event.response <- taskChildren{
-			children:   a.childrenBySlug(request.Slug),
-			background: a.backgroundChildrenBySlug(request.Slug),
+			children:   a.childrenBySlug(request.Target),
+			background: a.backgroundChildrenBySlug(request.Target),
 		}
 	default:
 		event.response <- taskChildren{}

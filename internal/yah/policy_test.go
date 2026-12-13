@@ -11,10 +11,10 @@ import (
 	"testing"
 	"text/template"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yfs"
 )
 
 func TestStandingPolicy(t *testing.T) {
@@ -32,9 +32,9 @@ func TestStandingPolicy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, "state.json"), []byte(enrollment), 0o600); err != nil {
 		t.Fatalf("write YFS enrollment: %v", err)
 	}
-	path, _, err := policyPath(home, projection)
+	path, _, err := yfs.PolicyPath(home, projection)
 	if err != nil {
-		t.Fatalf("policyPath: %v", err)
+		t.Fatalf("PolicyPath: %v", err)
 	}
 	if got, err := loadStandingPolicy(home, project, "", false); err != nil || len(got.fragments) != 0 || got.workerHost != "" {
 		t.Errorf("missing policy = %v, %v, want empty, nil", got, err)
@@ -66,7 +66,6 @@ func TestStandingPolicy(t *testing.T) {
 		Enrolled:      true,
 		Directory:     projection,
 		GerritProject: "gerrit-project",
-		HistoryStore:  filepath.Join(home, ".yah", "vcs", strings.ReplaceAll(projection, "/", "-")),
 	}
 	if got := policy.location; got != wantLocation {
 		t.Errorf("standing policy location = %+v, want %+v", got, wantLocation)
@@ -244,9 +243,9 @@ func TestStandingPolicyComposition(t *testing.T) {
 				}
 			}
 			if tc.policy != nil {
-				path, _, err := policyPath(home, project)
+				path, _, err := yfs.PolicyPath(home, project)
 				if err != nil {
-					t.Fatalf("policyPath: %v", err)
+					t.Fatalf("PolicyPath: %v", err)
 				}
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatalf("create config: %v", err)
@@ -273,9 +272,9 @@ func TestStandingPolicyReadError(t *testing.T) {
 	for _, scope := range []string{"Global", "Project"} {
 		t.Run(scope, func(t *testing.T) {
 			home, project := t.TempDir(), t.TempDir()
-			path, _, err := policyPath(home, project)
+			path, _, err := yfs.PolicyPath(home, project)
 			if err != nil {
-				t.Fatalf("policyPath: %v", err)
+				t.Fatalf("PolicyPath: %v", err)
 			}
 			if scope == "Global" {
 				path = filepath.Join(home, ".config", "yah", "system.md")
@@ -311,47 +310,6 @@ func TestStandingPolicyTemplateError(t *testing.T) {
 	}
 	if execErr.Name != path || len(got.fragments) != 0 || got.workerHost != "" {
 		t.Errorf("loadStandingPolicy = %v, source %q, want empty and source %q", got, execErr.Name, path)
-	}
-}
-
-func TestPolicyProjectIdentity(t *testing.T) {
-	base, home := t.TempDir(), t.TempDir()
-	first := filepath.Join(base, "project")
-	if err := os.Mkdir(first, 0o700); err != nil {
-		t.Fatalf("create project: %v", err)
-	}
-	if err := os.Mkdir(filepath.Join(first, ".jj"), 0o700); err != nil {
-		t.Fatalf("create repository marker: %v", err)
-	}
-	alias := filepath.Join(base, "alias")
-	if err := os.Symlink(first, alias); err != nil {
-		t.Fatalf("create project alias: %v", err)
-	}
-	one, _, err := policyPath(home, first)
-	if err != nil {
-		t.Fatalf("first policy path: %v", err)
-	}
-	want := filepath.Join(home, ".config", "yah", strings.ReplaceAll(first, string(filepath.Separator), "-"), "system.md")
-	if one != want {
-		t.Errorf("policy path = %q, want %q", one, want)
-	}
-	got, _, err := policyPath(home, alias)
-	if err != nil {
-		t.Fatalf("alias policy path: %v", err)
-	}
-	if got != one {
-		t.Errorf("alias policy path = %q, want %q", got, one)
-	}
-	subdir := filepath.Join(first, "subdir")
-	if err := os.Mkdir(subdir, 0o700); err != nil {
-		t.Fatalf("create subdirectory: %v", err)
-	}
-	got, _, err = policyPath(home, subdir)
-	if err != nil {
-		t.Fatalf("subdirectory policy path: %v", err)
-	}
-	if got != one {
-		t.Errorf("subdirectory policy path = %q, want %q", got, one)
 	}
 }
 
@@ -396,9 +354,9 @@ func TestEditPolicy(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					home, project := t.TempDir(), t.TempDir()
-					path, _, err := policyPath(home, project)
+					path, _, err := yfs.PolicyPath(home, project)
 					if err != nil {
-						t.Fatalf("policyPath: %v", err)
+						t.Fatalf("PolicyPath: %v", err)
 					}
 					initial := ""
 					var original os.FileInfo
@@ -506,9 +464,9 @@ func TestEditPolicy(t *testing.T) {
 
 func TestEditPolicyReplaceFailure(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
-	path, _, err := policyPath(home, project)
+	path, _, err := yfs.PolicyPath(home, project)
 	if err != nil {
-		t.Fatalf("policyPath: %v", err)
+		t.Fatalf("PolicyPath: %v", err)
 	}
 	var buffer string
 	run := func(cmd *exec.Cmd) error {

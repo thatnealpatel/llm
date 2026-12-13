@@ -43,7 +43,7 @@ type alias = production
 type incompatible struct{}
 func (incompatible) RoundTrip(string) error { return nil }
 `,
-		"patel.codes/yah/internal/vet/fixture/transport_test.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/transport_test.go": `package fixture
 import "net/http"
 type transport struct{}
 func (transport) RoundTrip(*http.Request) (*http.Response, error) { return nil, nil }
@@ -53,5 +53,5 @@ func (transport) RoundTrip(*http.Request) (*http.Response, error) { return nil, 
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "indirect", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "indirect", "patel.codes/llm/internal/vet/fixture")
 }

@@ -17,10 +17,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (
@@ -145,24 +145,6 @@ func (p *proxy) dialCodexWebSocket(ctx context.Context, auth *codex.Auth, client
 	}
 }
 
-func (p *proxy) admitCodexResponse(ctx context.Context, peer string) (func(), error) {
-	var ownership *codexPacingOwnership
-	if ticket := p.codexPacingForPeer(peer).offer(); ticket != nil {
-		permit, err := ticket.reserve(ctx, p.notifyCodexPacing)
-		if err != nil {
-			return nil, err
-		}
-		ownership = &codexPacingOwnership{ticket: ticket, permit: permit}
-	}
-	defer ownership.complete()
-	select {
-	case p.inference <- struct{}{}:
-		return sync.OnceFunc(p.releaseInference), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 type codexWebSocketRelay struct {
 	p        *proxy
 	client   *websocket.Conn
@@ -254,8 +236,7 @@ func (r *codexWebSocketRelay) dispatch(ctx context.Context, typ websocket.Messag
 	obs.setModel(head.Model)
 	obs.setTransport("websocket")
 	idx := obs.beginAttempt(time.Now())
-	release, err := r.p.admitCodexResponse(ctx, r.peer)
-	if err != nil {
+	if err := r.p.admitCodexResponse(ctx); err != nil {
 		obs.finalizeAttempt(idx, dispositionFinal, "canceled")
 		obs.emit(time.Now(), 0)
 		return err
@@ -270,7 +251,7 @@ func (r *codexWebSocketRelay) dispatch(ctx context.Context, typ websocket.Messag
 			obs:     obs,
 		},
 		idx:        idx,
-		release:    release,
+		release:    sync.OnceFunc(r.p.releaseInference),
 		dispatched: dispatched,
 	}
 	r.mu.Lock()

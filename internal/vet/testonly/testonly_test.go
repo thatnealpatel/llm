@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet"
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet"
+	"patel.codes/llm/internal/vet/module"
 )
 
 func TestRun(t *testing.T) {
@@ -149,7 +149,7 @@ func test() { TestOnly() }
 import "example/a"
 func init() { a.Exported() }
 `}, ordinary)
-	self := check(t, "patel.codes/yah/internal/vet/fixture", map[string]string{"self.go": `package fixture
+	self := check(t, "patel.codes/llm/internal/vet/fixture", map[string]string{"self.go": `package fixture
 import "example/a"
 func init() { a.Other() }
 func Ignored() {}

@@ -15,7 +15,7 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const modulePath = "patel.codes/yah"
+const modulePath = "patel.codes/llm"
 
 var (
 	ErrInvalidRelease  = errors.New("invalid Yah release")

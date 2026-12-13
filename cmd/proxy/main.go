@@ -11,8 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/security"
 )
 
 func main() {

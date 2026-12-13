@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"time"
 
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/supermarket"
 )
 
 const generationPublishTimeout = 2 * time.Second

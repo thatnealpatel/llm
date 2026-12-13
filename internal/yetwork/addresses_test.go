@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
 )
 
 var (
@@ -60,7 +60,7 @@ func ActiveCuratorSettings(models *llm.Registry) (*store.InferenceSettings, erro
 	if models == nil {
 		return nil, ErrModelsUnavailable
 	}
-	model, err := models.Lookup(llm.CodexAstra.ModelID)
+	model, err := models.Lookup(llm.CodexGPT63Astra.ModelID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve compaction model: %w", err)
 	}

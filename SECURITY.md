@@ -127,6 +127,13 @@ boundaries we rely on:
         "ip":  ["tcp:9999"],
     },
 
+    // Command center: sandbox yahd, including upgrades.
+    {
+        "src": ["tag:yah-proxy"],
+        "dst": ["tag:yah-sandbox"],
+        "ip":  ["tcp:9998"],
+    },
+
     // Sandbox session connections.
     {
         "src": ["tag:yah-proxy", "tag:yah-supermarket"],

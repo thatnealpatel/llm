@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const (

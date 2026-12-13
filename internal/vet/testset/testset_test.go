@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet/module"
 )
 
 func TestRunWriteForms(t *testing.T) {
@@ -135,9 +135,9 @@ func set() {
 }
 
 func TestRunModuleReferences(t *testing.T) {
-	const modelPath = "patel.codes/yah/internal/model"
-	const vetPath = "patel.codes/yah/internal/vet/sub"
-	const yetPath = "patel.codes/yah/cmd/yet"
+	const modelPath = "patel.codes/llm/internal/model"
+	const vetPath = "patel.codes/llm/internal/vet/sub"
+	const yetPath = "patel.codes/llm/cmd/yet"
 	prod := fixtureFile{"model/model.go", `package model
 
 type Config[T any] struct {
@@ -165,41 +165,41 @@ func set(c Config[int]) {
 	normalImports := fixtureImporter{modelPath: normal.Types}
 	variantImports := fixtureImporter{modelPath: variant.Types}
 	vetPkg := checkPackage(t, normalSet, vetPath, normalImports, fixtureFile{"vet/use.go", `package sub
-import "patel.codes/yah/internal/model"
+import "patel.codes/llm/internal/model"
 type own struct{ Value int }
 func observe(c model.Config[int], a own) {
 	_ = c.VetRead + a.Value
 	c.VetWrite = 1
 }
 `}, fixtureFile{"vet/use_test.go", `package sub
-import "patel.codes/yah/internal/model"
+import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) {
 	c.YetRead = 1
 	_ = own{Value: 1}
 }
 `})
 	yetPkg := checkPackage(t, testSet, yetPath, variantImports, fixtureFile{"yet/use.go", `package main
-import "patel.codes/yah/internal/model"
+import "patel.codes/llm/internal/model"
 type own struct{ Value int }
 func observe(c model.Config[int], a own) {
 	_ = c.YetRead + a.Value
 	c.YetWrite = 1
 }
 `}, fixtureFile{"yet/use_test.go", `package main
-import "patel.codes/yah/internal/model"
+import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) {
 	c.VetRead = 1
 	_ = own{Value: 1}
 }
 `})
-	consumer := checkPackage(t, normalSet, "patel.codes/yah/internal/consumer", normalImports, fixtureFile{"consumer/use.go", `package consumer
-import "patel.codes/yah/internal/model"
+	consumer := checkPackage(t, normalSet, "patel.codes/llm/internal/consumer", normalImports, fixtureFile{"consumer/use.go", `package consumer
+import "patel.codes/llm/internal/model"
 func observe(c model.Config[int]) {
 	_ = c.CrossRead
 	c.CrossWrite = 1
 }
 `}, fixtureFile{"consumer/use_test.go", `package consumer
-import "patel.codes/yah/internal/model"
+import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) { c.Duplicate = 1 }
 `})
 	assertFindings(t, []*packages.Package{yetPkg, consumer, variant, vetPkg, normal},

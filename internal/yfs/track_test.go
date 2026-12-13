@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"patel.codes/yah/internal/gerrit"
+	"patel.codes/llm/internal/gerrit"
 )
 
 func TestTrackSource(t *testing.T) {

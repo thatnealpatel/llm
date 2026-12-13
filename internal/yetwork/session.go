@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const sessionRegistrationTimeout = 5 * time.Second
@@ -235,13 +235,6 @@ func SessionMux(uuid string, wkr Worker, chat http.Handler) *http.ServeMux {
 		wkr.Terminate()
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("/yah/chat", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		chat.ServeHTTP(w, r)
-	})
+	mux.Handle("GET /yah/chat", chat)
 	return mux
 }

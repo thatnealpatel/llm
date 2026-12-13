@@ -38,28 +38,26 @@ func RenderUserSystemFile(path, text string, headless bool) (string, error) {
 	return rendered.String(), nil
 }
 
-// ErrUnknownToolTemplate reports a requested tool without prompt
-// guidance.
-var ErrUnknownToolTemplate = errors.New("unknown tool prompt template")
+var (
+	// ErrUnknownToolTemplate reports a requested tool without prompt
+	// guidance.
+	ErrUnknownToolTemplate = errors.New("unknown tool prompt template")
 
-type toolSet map[string]struct{}
-
-var toolTemplateOrder = []string{
-	"tool_read",
-	"tool_edit",
-	"tool_write",
-	"tool_bash",
-	"tool_task",
-	"tool_search",
-	"tool_openalex",
-	"tool_fetch",
-	"tool_arxiv",
-	"tool_ytop",
-	"tool_think",
-	"tool_subagent",
-	"tool_message",
-	"tool_yield",
-}
+	toolTemplateOrder = []string{
+		"tool_read",
+		"tool_edit",
+		"tool_write",
+		"tool_bash",
+		"tool_task",
+		"tool_search",
+		"tool_openalex",
+		"tool_fetch",
+		"tool_arxiv",
+		"tool_think",
+		"tool_subagent",
+		"tool_yield",
+	}
+)
 
 // NamedFragment retains one rendered
 // template for attribution.
@@ -82,55 +80,33 @@ var (
 
 	//go:embed templates/profiles/*.md
 	profileFS  embed.FS
-	systemTmpl = template.Must(mustRuntimeTemplate("system", systemPromptRaw, toolTemplateFuncs()).ParseFS(profileFS, "templates/profiles/*.md"))
+	systemTmpl = template.Must(mustRuntimeTemplate("system", systemPromptRaw).ParseFS(profileFS, "templates/profiles/*.md"))
 
 	//go:embed templates/subagent_system_prompt.md
 	subagentSystemPromptRaw string
-	subagentTmpl            = mustRuntimeTemplate("subagent", subagentSystemPromptRaw, toolTemplateFuncs())
+	subagentTmpl            = mustRuntimeTemplate("subagent", subagentSystemPromptRaw)
 
 	//go:embed templates/tools.md templates/tools/*.md
 	toolPromptFS embed.FS
 	toolTmpl     = mustToolTemplates()
 )
 
-func mustRuntimeTemplate(name, source string, funcs template.FuncMap) *template.Template {
-	tmpl := template.New(name).Option("missingkey=error").Funcs(funcs)
+func mustRuntimeTemplate(name, source string) *template.Template {
+	tmpl := template.New(name).Option("missingkey=error")
 	tmpl = template.Must(tmpl.Parse(source))
 	tmpl = template.Must(tmpl.Parse(runtimePromptRaw))
 	return template.Must(tmpl.Parse(YahTagTemplate))
 }
 
-type toolTemplateData struct {
+type mainTemplateData struct {
 	Profile           string
 	ProfileBehavior   string
-	AgentType         string
-	Tools             toolSet
 	Headless          bool
 	FinalResponseOnly bool
 }
 
-func newToolSet(names []string) toolSet {
-	set := make(toolSet, len(names))
-	for _, name := range names {
-		set[name] = struct{}{}
-	}
-	return set
-}
-
-// hasTool reports whether the template data admits
-// the named tool.
-func hasTool(data toolTemplateData, name string) bool {
-	_, ok := data.Tools[name]
-	return ok
-}
-
-func toolTemplateFuncs() template.FuncMap {
-	return template.FuncMap{"hasTool": hasTool}
-}
-
 func mustToolTemplates() *template.Template {
 	parsed, err := template.New("tools").
-		Funcs(toolTemplateFuncs()).
 		Option("missingkey=error").
 		ParseFS(toolPromptFS, "templates/tools.md", "templates/tools/*.md")
 	if err != nil {
@@ -156,23 +132,18 @@ func renderToolFragments(agentType string, names []string) ([]NamedFragment, err
 	if len(names) == 0 {
 		return nil, nil
 	}
-	canonical := ToolTemplateNames()
 	for _, name := range names {
-		if _, ok := slices.BinarySearch(canonical, name); !ok {
+		if !slices.Contains(toolTemplateOrder, name) {
 			return nil, fmt.Errorf("%w: %q", ErrUnknownToolTemplate, name)
 		}
 	}
-	data := toolTemplateData{
-		AgentType: agentType,
-		Tools:     newToolSet(names),
-	}
 	fragments := make([]NamedFragment, 0, len(toolTemplateOrder))
 	for _, name := range toolTemplateOrder {
-		if !hasTool(data, name) {
+		if !slices.Contains(names, name) {
 			continue
 		}
 		var out strings.Builder
-		if err := toolTmpl.ExecuteTemplate(&out, name, data); err != nil {
+		if err := toolTmpl.ExecuteTemplate(&out, name, agentType); err != nil {
 			return nil, err
 		}
 		text := strings.TrimSpace(out.String())
@@ -281,10 +252,8 @@ func (p Parts) TokenEstimates(estimate func(string) int) TokenBreakdown {
 // can count each. `names` is the admitted tool name set.
 func SystemPromptParts(personality string, names []string, headless bool, profile string) (Parts, error) {
 	slog.Debug("cortex: SystemPromptParts", "tools", names, "personalityLen", len(personality))
-	data := toolTemplateData{
+	data := mainTemplateData{
 		Profile:           profile,
-		AgentType:         "main",
-		Tools:             newToolSet(names),
 		Headless:          headless,
 		FinalResponseOnly: headless,
 	}

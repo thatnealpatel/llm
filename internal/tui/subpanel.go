@@ -13,8 +13,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/tools"
 )
 
 const mainAgentID = "main"
@@ -248,10 +248,14 @@ func (r *registry) applyTool(ev agent.ToolEvent) {
 			return
 		}
 	}
+	name := strings.TrimPrefix(ev.Name, tools.NamePrefix)
+	if ev.Unregistered {
+		name = unregisteredToolLabel(ev.Name)
+	}
 	switch ev.Phase {
 	case agent.ToolStart:
 		row.status = statusWorking
-		row.pushActivityFor(ev.CallID, "→ "+activityLabel(ev.Name, ev.Detail))
+		row.pushActivityFor(ev.CallID, "→ "+activityLabel(name, ev.Detail))
 	case agent.ToolDone:
 		glyph := "✓"
 		status := statusDone
@@ -259,8 +263,8 @@ func (r *registry) applyTool(ev agent.ToolEvent) {
 			glyph = "✗"
 			status = statusError
 		}
-		toolHead := glyph + " " + strings.TrimPrefix(ev.Name, tools.NamePrefix)
-		row.finishActivity(ev.CallID, glyph+" "+activityLabel(ev.Name, ev.Detail)+activityDoneSuffix(ev), toolHead, status)
+		toolHead := glyph + " " + name
+		row.finishActivity(ev.CallID, glyph+" "+activityLabel(name, ev.Detail)+activityDoneSuffix(ev), toolHead, status)
 		if ev.AgentID == "" {
 			if ev.Terminal.Outcome == agent.OutcomeOK {
 				row.status = statusDone
@@ -299,7 +303,7 @@ func (r *registry) applyTask(ev agent.ToolEvent) {
 	}
 	switch ev.Phase {
 	case agent.ToolStart:
-		row.pushActivityFor(ev.CallID, "→ "+activityLabel(ev.Name, ev.Detail))
+		row.pushActivityFor(ev.CallID, "→ "+activityLabel(strings.TrimPrefix(ev.Name, tools.NamePrefix), ev.Detail))
 	case agent.ToolProgress:
 		row.pushActivity(activityProgress, ev.Output)
 	case agent.ToolDone:
@@ -413,7 +417,6 @@ func (r *agentRow) finishActivity(id string, line, toolHead string, status agent
 }
 
 func activityLabel(name, detail string) string {
-	name = strings.TrimPrefix(name, tools.NamePrefix)
 	if detail != "" {
 		return name + " " + strings.ReplaceAll(detail, "\n", " ")
 	}

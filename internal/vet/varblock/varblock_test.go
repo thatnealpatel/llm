@@ -82,7 +82,7 @@ func testLocal() {
  const b = 2
 }
 `,
-		"patel.codes/yah/internal/vet/fixture/declarations.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/declarations.go": `package fixture
 var a int
 var b int
 `,
@@ -91,5 +91,5 @@ var b int
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/llm/internal/vet/fixture")
 }

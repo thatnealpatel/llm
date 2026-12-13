@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func updateWeeklyQuota(ctx context.Context, endpoint string, client *http.Client, raw []byte) {

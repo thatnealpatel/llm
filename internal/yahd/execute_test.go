@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestGoBinDir(t *testing.T) {
@@ -96,7 +96,7 @@ func TestHealthWaitDeadline(t *testing.T) {
 			requests int
 		)
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/patel.codes/yah/@v/list" {
+			if r.URL.Path != "/patel.codes/llm/@v/list" {
 				t.Errorf("health path = %q, want module version list", r.URL.Path)
 			}
 			mu.Lock()
@@ -238,5 +238,15 @@ func TestInstalledReportsDiskWithoutExecuting(t *testing.T) {
 		if binary := installed[name]; binary.Version != "" || binary.Error == "" {
 			t.Errorf("%s = %+v, want missing file error without version", name, binary)
 		}
+	}
+}
+
+func TestDiskPressure(t *testing.T) {
+	const mounts = "tmpfs 99 1\n/dev/vda 80 20\n"
+	if diskPressure(mounts) {
+		t.Error("full tmpfs and exactly 80% on vda triggered cleanup")
+	}
+	if !diskPressure(mounts + "/dev/vdb1 81 20\n") {
+		t.Error("missed a second disk just over 80%")
 	}
 }

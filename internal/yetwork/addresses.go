@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 	"tailscale.com/ipn/ipnstate"
 )
 

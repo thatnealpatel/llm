@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const claudeSchema = `

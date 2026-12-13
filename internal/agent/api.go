@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 // Ask delivers request to the owner. The context governs

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func TestRewriteAssistant(t *testing.T) {

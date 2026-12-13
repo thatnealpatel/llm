@@ -18,7 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/debug"
+	"patel.codes/llm/internal/debug"
 )
 
 func TestFeedbackRestartAndPagination(t *testing.T) {

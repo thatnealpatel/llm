@@ -7,21 +7,23 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 var (
-	ErrExecution = errors.New("upgrade command failed")
+	ErrExecution = errors.New("command failed")
 	ErrHealth    = errors.New("service health check failed")
 )
 
@@ -62,6 +64,50 @@ func (b *limitBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func RunDiskSweeps(ctx context.Context, binDir string) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := sweepDisk(ctx, binDir); err != nil && ctx.Err() == nil {
+			slog.Warn("disk sweep failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func sweepDisk(ctx context.Context, binDir string) error {
+	out, err := exec.CommandContext(ctx, "findmnt", "--raw", "--noheadings", "--bytes", "--output", "SOURCE,USED,AVAIL").Output()
+	if err != nil {
+		return fmt.Errorf("findmnt: %w", err)
+	}
+	if !diskPressure(string(out)) {
+		return nil
+	}
+	return runCommand(ctx, nil, filepath.Join(binDir, "yah"), "clean")
+}
+
+func diskPressure(mounts string) bool {
+	for line := range strings.Lines(mounts) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || !strings.HasPrefix(fields[0], "/dev/vd") {
+			continue
+		}
+		used, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		avail, err := strconv.ParseUint(fields[2], 10, 64)
+		if err == nil && float64(used)/float64(used+avail) > 0.80 {
+			return true
+		}
+	}
+	return false
+}
+
 type Executor struct {
 	Config     *Config
 	BinDir     string
@@ -96,9 +142,9 @@ func (e *Executor) Upgrade(ctx context.Context, version string) error {
 		"GOAUTH=off",
 		"GOPROXY=" + strings.TrimRight(e.Config.MirrorURL, "/") + ",https://proxy.golang.org",
 		"GONOPROXY=none",
-		"GONOSUMDB=patel.codes/yah",
+		"GONOSUMDB=patel.codes/llm",
 		"GOTOOLCHAIN=auto",
-	}, "go", "install", "patel.codes/yah/cmd/...@"+version)
+	}, "go", "install", "patel.codes/llm/cmd/...@"+version)
 	if err != nil {
 		return err
 	}
@@ -132,7 +178,7 @@ func (e *Executor) waitHealthy(ctx context.Context, service, version string) err
 	defer cancel()
 	path := "/info"
 	if service == "mirror" {
-		path = "/patel.codes/yah/@v/list"
+		path = "/patel.codes/llm/@v/list"
 	}
 	endpoint := "http://" + net.JoinHostPort(e.Host, fmt.Sprint(security.UntrustedPort)) + path
 	ticker := time.NewTicker(2 * time.Second)

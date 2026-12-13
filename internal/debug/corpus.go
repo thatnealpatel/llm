@@ -20,8 +20,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yetwork"
 )
 
 var ErrRemoteStatus = errors.New("debug corpus: remote status")

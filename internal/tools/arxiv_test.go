@@ -13,8 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestParseArXivID(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestCompactionSnapshotsChildrenAtCommit(t *testing.T) {
@@ -105,22 +105,15 @@ func TestOrdinaryCompactionStartsAfterToolUnitDuringActiveTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		finalRelease := make(chan struct{})
 		curatorRelease := make(chan struct{})
-		ordinary := &laneMidturnProvider{continued: make(chan struct{}), release: finalRelease}
+		ordinary := &laneMidturnProvider{inputTokens: 32_000, continued: make(chan struct{}), release: finalRelease}
 		curator := &laneCompactionProvider{
 			gates:   []<-chan struct{}{curatorRelease},
 			started: make(chan int, 1),
 		}
-		tool := newLaneTool("work", false, func(context.Context, jsontext.Value) tools.Result {
+		tool := newLaneTool("work", func(context.Context, jsontext.Value) tools.Result {
 			return tools.Result{Output: strings.Repeat(" x", 4_000)}
 		})
 		tool.SpillThreshold = 0.1
-		respond := func(ctx context.Context, req *llm.Request) (*llm.Response, error) {
-			resp, err := ordinary.respond(ctx, req)
-			if err == nil && resp.StopReason == llm.StopToolUse {
-				resp.Usage.In = 30_000
-			}
-			return resp, err
-		}
 		running := startLaneAgent(t, Params{
 			SessionID: testSessionID,
 			Inference: laneInference("system"),
@@ -128,7 +121,7 @@ func TestOrdinaryCompactionStartsAfterToolUnitDuringActiveTurn(t *testing.T) {
 			Tools:     []tools.Tool{tool},
 			Persister: newLaneCompactionJournal(t),
 			HTTPClient: testClient(t, &fixtureRouter{
-				primary: scriptHandler{complete: respond},
+				primary: scriptHandler{complete: ordinary.respond},
 				curator: scriptHandler{complete: curator.respond},
 				nudge:   scriptHandler{complete: (&laneProvider{}).respond},
 			}),
@@ -181,7 +174,7 @@ func TestCapacityRecoveryWithQueuedConfiguration(t *testing.T) {
 					SessionID: testSessionID,
 					Inference: laneInference("system"),
 					Curator:   laneInference("curator"),
-					Tools:     []tools.Tool{newLaneTool("work", false, nil)},
+					Tools:     []tools.Tool{newLaneTool("work", nil)},
 					Persister: newLaneCompactionJournal(t),
 					HTTPClient: testClient(t, &fixtureRouter{
 						primary: scriptHandler{complete: ordinary.respond},
@@ -243,7 +236,7 @@ func TestCapacityRecoveryWaitsForActiveBackgroundCompaction(t *testing.T) {
 			SessionID: testSessionID,
 			Inference: laneInference("system"),
 			Curator:   laneInference("curator"),
-			Tools:     []tools.Tool{newLaneTool("work", false, nil)},
+			Tools:     []tools.Tool{newLaneTool("work", nil)},
 			Persister: journal,
 			HTTPClient: testClient(t, &fixtureRouter{
 				primary: scriptHandler{complete: ordinary.respond},
@@ -449,7 +442,7 @@ func TestOrdinaryCompactionDiscardsMeasurementFromPriorEpoch(t *testing.T) {
 			SessionID: testSessionID,
 			Inference: laneInference("system"),
 			Curator:   laneInference("curator"),
-			Tools:     []tools.Tool{newLaneTool("work", false, nil)},
+			Tools:     []tools.Tool{newLaneTool("work", nil)},
 			Persister: newLaneCompactionJournal(t),
 			HTTPClient: testClient(t, &fixtureRouter{
 				primary: scriptHandler{complete: respond},
@@ -468,7 +461,7 @@ func TestOrdinaryCompactionDiscardsMeasurementFromPriorEpoch(t *testing.T) {
 		<-curator.started
 		chatDone := make(chan error, 1)
 		go func() {
-			_, err := running.agent.Chat(t.Context(), "continue during compaction")
+			_, err := running.agent.Chat(t.Context(), strings.Repeat(" x", 36_000))
 			chatDone <- err
 		}()
 		<-ordinaryStarted
@@ -493,7 +486,7 @@ func TestOrdinaryCompactionPreservesOverlappingTurns(t *testing.T) {
 		release := make(chan struct{})
 		journal := newLaneCompactionJournal(t, strings.Repeat(" x", 36_000))
 		trigger := laneTextResponse("trigger")
-		trigger.Usage.In = 0
+		trigger.Usage.In = 36_000
 		ordinary := &laneProvider{responses: []*llm.Response{trigger}}
 		curator := &laneCompactionProvider{gates: []<-chan struct{}{release}, started: make(chan int, 1)}
 		finished := make(chan struct{}, 1)

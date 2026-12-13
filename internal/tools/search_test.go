@@ -12,7 +12,7 @@ import (
 	"reflect"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func runSearchWith(t *testing.T, client *http.Client, baseURL string, input map[string]any) Result {

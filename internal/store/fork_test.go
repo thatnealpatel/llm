@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func TestPublishForkTree(t *testing.T) {

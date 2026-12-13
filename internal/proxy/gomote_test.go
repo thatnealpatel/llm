@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"

@@ -27,8 +27,8 @@ import (
 
 	"tailscale.com/client/local"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (
@@ -49,6 +49,10 @@ func Run(ctx context.Context) (runErr error) {
 	}
 
 	storeRoot := filepath.Join(home, ".supermarket")
+	config, err := loadConfig(filepath.Join(storeRoot, "config.toml"))
+	if err != nil {
+		return fmt.Errorf("load supermarket config: %w", err)
+	}
 	lock := security.LockProcess(storeRoot)
 	defer lock.Close()
 
@@ -74,8 +78,7 @@ func Run(ctx context.Context) (runErr error) {
 	defer stopLogs()
 
 	var lastRefresh atomic.Pointer[refreshed]
-	wikiMax := WikiMaxResults()
-	stores := NewStores(logger, wikiMax, 50, 20)
+	stores := NewStores(logger, &config.Retrieval)
 	var live atomic.Pointer[Stores]
 	live.Store(stores)
 
@@ -131,17 +134,11 @@ func Run(ctx context.Context) (runErr error) {
 		_ = json.MarshalWrite(w, snap)
 	})
 
-	erdosDir, err := ErdosCloneDir()
-	if err != nil {
-		logger.Warn("resolve Erdos refresh directory", "err", err)
-	}
-	oeisDir, err := OeisCloneDir()
-	if err != nil {
-		logger.Warn("resolve OEIS refresh directory", "err", err)
-	}
 	var background sync.WaitGroup
-	for _, project := range []string{"go", "build", "net", "crypto", "playground", "sys", "text", "tools", "vulndb", "website"} {
-		background.Go(func() { newGoRefresher(storeRoot, project, logger).run(ctx) })
+	for _, project := range config.GoImport.Projects {
+		background.Go(func() {
+			newGoRefresher(storeRoot, project, config.GoImport.interval, config.GoImport.timeout, logger).run(ctx)
+		})
 	}
 	defer func() {
 		stop()
@@ -150,11 +147,11 @@ func Run(ctx context.Context) (runErr error) {
 
 	background.Go(func() { authority.pruneLoop(ctx, logger) })
 
-	go refreshLoop(ctx, logger, &live, &lastRefresh, []string{erdosDir, oeisDir}, wikiMax)
+	go refreshLoop(ctx, logger, &live, &lastRefresh, &config.Retrieval)
 
 	client := new(http.Client)
 	h := newHandlers(store, &live, logger, sse, client)
-	go newCLWatcher(localClient, logger).run(ctx)
+	background.Go(func() { newCLWatcher(localClient, logger, config).run(ctx) })
 	srv.TrustedMux.Handle("/gerrit/", h.gerritProxy(gerritHuman))
 	srv.UntrustedMux.Handle("/gerrit/", h.gerritProxy(gerritAgent))
 	srv.UntrustedMux.HandleFunc("POST /logs", h.serveLogs)
@@ -179,7 +176,8 @@ func Run(ctx context.Context) (runErr error) {
 	return errors.Join(serveErr, closeErr)
 }
 
-func refreshLoop(ctx context.Context, logger *slog.Logger, live *atomic.Pointer[Stores], lastRefresh *atomic.Pointer[refreshed], cloneDirs []string, wikiMax int) {
+func refreshLoop(ctx context.Context, logger *slog.Logger, live *atomic.Pointer[Stores], lastRefresh *atomic.Pointer[refreshed], config *RetrievalConfig) {
+	cloneDirs := []string{filepath.Join(config.Erdos.CacheDir, "erdosproblems.git"), filepath.Join(config.Oeis.CacheDir, "oeisdata.git")}
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 
@@ -194,9 +192,6 @@ func refreshLoop(ctx context.Context, logger *slog.Logger, live *atomic.Pointer[
 
 			pulls := make(map[string]string, len(cloneDirs))
 			for _, dir := range cloneDirs {
-				if dir == "" {
-					continue
-				}
 				info, err := os.Stat(dir)
 				if err != nil {
 					if !errors.Is(err, os.ErrNotExist) {
@@ -221,7 +216,7 @@ func refreshLoop(ctx context.Context, logger *slog.Logger, live *atomic.Pointer[
 				}
 			}
 
-			stores := NewStores(logger, wikiMax, 50, 20)
+			stores := NewStores(logger, config)
 			live.Store(stores)
 			lastRefresh.Store(&refreshed{At: time.Now(), Pulls: pulls})
 			logger.Info("refresh: cycle complete")

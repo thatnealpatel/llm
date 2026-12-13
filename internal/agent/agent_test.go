@@ -23,13 +23,13 @@ import (
 
 	"github.com/coder/websocket"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yfs"
 )
 
 type codexAgentRequest struct {
@@ -290,7 +290,7 @@ func TestResumeRebindsCurrentPolicyWithoutMutatingReplay(t *testing.T) {
 			ordinary.URI = "http://current.example"
 			ordinary.Personality = "current personality"
 			ordinary.Temperature = 0.9
-			currentAstra := *llm.CodexAstra
+			currentAstra := *llm.CodexGPT63Astra
 			currentAstra.URI = ordinary.URI
 			models, err := llm.NewRegistry(ordinary.URI)
 			if err != nil {
@@ -1321,6 +1321,59 @@ func TestHarnessContextRequestAssembly(t *testing.T) {
 	})
 }
 
+func TestParseFastMode(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		value     string
+		mode      llm.SpeedMode
+		recursive bool
+	}{
+		{value: ""},
+		{value: "fast:main", mode: llm.Fast},
+		{
+			value:     "fast:all",
+			mode:      llm.Fast,
+			recursive: true,
+		},
+		{value: "ultrafast:main", mode: llm.UltraFast},
+		{
+			value:     "ultrafast:all",
+			mode:      llm.UltraFast,
+			recursive: true,
+		},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			mode, recursive, err := ParseFastMode(test.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != test.mode || recursive != test.recursive {
+				t.Errorf("ParseFastMode(%q) = (%v, %t), want (%v, %t)", test.value, mode, recursive, test.mode, test.recursive)
+			}
+		})
+	}
+	if _, _, err := ParseFastMode("fast"); err == nil {
+		t.Error("ParseFastMode(fast) error = nil, want invalid value error")
+	}
+}
+
+func TestInitialSpeedMode(t *testing.T) {
+	t.Parallel()
+	inference := codexAgentInference("https://proxy.example", llm.CodexGPT61Sol.ModelID)
+	a := mustNew(t, &Params{
+		SessionID:      "session",
+		Inference:      inference,
+		Catalog:        llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}}),
+		SpeedMode:      llm.UltraFast,
+		SpeedRecursive: true,
+		Persister:      &recordingPersister{},
+	})
+	status := runtimeStatusForTest(t, a)
+	if status.SpeedMode != llm.UltraFast || !status.SpeedRecursive {
+		t.Errorf("initial speed = (%v, %t), want (%v, true)", status.SpeedMode, status.SpeedRecursive, llm.UltraFast)
+	}
+}
+
 func requestSpeedMode(t *testing.T, a *Agent, mode llm.SpeedMode, recursive bool) SpeedModeResult {
 	t.Helper()
 	request := &SpeedModeRequest{
@@ -2041,7 +2094,7 @@ func TestSystemProfileLifecycle(t *testing.T) {
 			SessionID:      testSessionID,
 			Inference:      inference,
 			Persister:      journal,
-			Tools:          []tools.Tool{tools.MessageTool()},
+			Tools:          []tools.Tool{tools.TaskTool()},
 			StandingPolicy: "standing policy",
 			HTTPClient:     testClient(t, scriptHandler{complete: provider.respond}),
 		})
@@ -2062,7 +2115,7 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		for _, want := range []string{
 			"else they need.\n\n" + initial + "\n\n**Interact directly.**",
 			"## the `yah` harness runtime",
-			"### `tool_message`",
+			"### `tool_task`",
 			"original personality\n\nstanding policy",
 		} {
 			if !strings.Contains(status.SystemPrompt, want) {
@@ -2466,6 +2519,19 @@ func TestAgentRuntimeDirectories(t *testing.T) {
 	})
 }
 
+func TestToolDisplaysIncludeComposedYield(t *testing.T) {
+	params := testParams
+	params.Catalog = stubCatalog()
+	params.Tools = []tools.Tool{tools.TaskTool()}
+	a, err := New(t.Context(), &params)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if got, want := a.ToolDisplays()[yieldName].Verb, "yield"; got != want {
+		t.Errorf("yield verb = %q, want %q", got, want)
+	}
+}
+
 func TestRegisteredToolNamesYieldRequiresWakeTool(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2507,7 +2573,7 @@ func TestRegisteredToolNames(t *testing.T) {
 		{name: "Empty"},
 		{
 			name:       "Sorted",
-			configured: []tools.Tool{&testTool{Name: tools.WriteName}, &testTool{Name: tools.ReadName}, &testTool{Name: tools.BashName, Background: true}},
+			configured: []tools.Tool{&testTool{Name: tools.WriteName}, &testTool{Name: tools.ReadName}, &testTool{Name: tools.BashName}},
 			want:       []string{tools.BashName, tools.ReadName, tools.WriteName},
 		},
 		{

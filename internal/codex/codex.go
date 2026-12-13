@@ -19,10 +19,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (
@@ -332,6 +332,10 @@ func (c *Client) stream(ctx context.Context, req *llm.Request, cb llm.StreamCall
 					attrs = append(attrs, slog.Duration("backoff", llm.BackoffDelay(attempt, c.backoffBase)))
 				}
 				attrs = append(attrs, streamLogAttrs(out)...)
+				var se *streamError
+				if errors.As(perr, &se) && len(se.Fields) > 0 {
+					attrs = append(attrs, slog.Any("error_fields", se.Fields))
+				}
 				c.logger.LogAttrs(ctx, slog.LevelWarn, "codex: stream parse", attrs...)
 			}
 			if perr != nil && errors.Is(perr, llm.ErrIncompleteStream) {
@@ -482,6 +486,7 @@ func streamLogAttrs(out output) []slog.Attr {
 		slog.Duration("first_event_elapsed", out.Stream.FirstEventElapsed),
 		slog.Duration("first_output_elapsed", out.Stream.FirstOutputElapsed),
 		slog.String("terminal_event", out.Stream.TerminalEvent),
+		slog.Any("other_events", out.Stream.OtherEvents),
 		slog.Int("items", len(out.Items)),
 		slog.Int("tools", tools),
 		slog.Group("event_counts",

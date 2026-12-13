@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/security"
-	sessionstore "patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/security"
+	sessionstore "patel.codes/llm/internal/store"
 )
 
 const (

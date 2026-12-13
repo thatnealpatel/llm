@@ -8,15 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 const finalReturnAttempts = 2
@@ -376,7 +377,7 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 
 		if returning {
 			ephemeral = append(ephemeral, llm.UserMessage(llm.YahHarness(
-				"Descendants are waiting. Use tool_message now to steer existing descendants toward completion. Do not start new work.")))
+				"Descendants are waiting. Use tool_task now to message or cancel waiting descendants. You have one step. Do not start new work.")))
 		}
 
 		var msgs []llm.Message
@@ -398,7 +399,7 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 		}
 		var allowedTools []string
 		if t.request.policy == turnPolicyCoordinateDescendants {
-			allowedTools = []string{tools.MessageName}
+			allowedTools = []string{tools.TaskName}
 		}
 		req := &llm.Request{
 			SystemPrompt:    t.input.systemPrompt,
@@ -496,10 +497,9 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 		var measurement compactionMeasurement
 		if requestView.available && resp.Usage.In > 0 {
 			measurement = compactionMeasurement{
-				endSeq:    requestView.projection.EndSeq,
-				suffixLen: len(requestView.projection.Suffix),
-				config:    t.input.contextConfig,
-				input:     resp.Usage.In,
+				endSeq: requestView.projection.EndSeq,
+				config: t.input.contextConfig,
+				input:  resp.Usage.In,
 			}
 		}
 		if observeErr := journalProviderTransition(ctx, a, t, resp); observeErr != nil {
@@ -623,7 +623,7 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 				elapsed   time.Duration
 				policyErr error
 			)
-			if t.request.policy == turnPolicyCoordinateDescendants && tc.Name != tools.MessageName {
+			if t.request.policy == turnPolicyCoordinateDescendants && tc.Name != tools.TaskName {
 				policyErr = fmt.Errorf("%w: %s", errCoordinationToolUnavailable, tc.Name)
 			}
 			parkedYieldErr := a.parkedYieldError(ctx, tc.Name)
@@ -778,7 +778,7 @@ func (a *Agent) parkedYieldError(ctx context.Context, tool string) error {
 		return nil
 	}
 	if slugs := a.parkedChildSlugs(ctx); len(slugs) > 0 {
-		return fmt.Errorf("%w: subagents %q are waiting for steering; send tool_message before yielding", errParkedDescendantYield, slugs)
+		return fmt.Errorf("%w: subagents %q are waiting for steering; use tool_task to message them before yielding", errParkedDescendantYield, slugs)
 	}
 	return nil
 }
@@ -848,11 +848,17 @@ func mergeToolError(output string, err error) string {
 
 func toolDefsFor(registered []registeredTool) []llm.ToolDef {
 	var defs []llm.ToolDef
+	hasTasks := findRegisteredTool(registered, tools.TaskName) != nil
 	for _, registered := range registered {
 		definition := registered.tool.Definition()
-		// Raw schemas must remain byte-stable for provider caching and
-		// incremental replay.
-		raw, err := json.Marshal(definition.Schema, json.Deterministic(true))
+		schema := definition.Schema
+		if definition.Name == tools.BashName && !hasTasks {
+			schema.Properties = maps.Clone(schema.Properties)
+			delete(schema.Properties, "background")
+		}
+		// Raw schemas must remain byte-stable for provider caching
+		// and incremental replay.
+		raw, err := json.Marshal(schema, json.Deterministic(true))
 		if err != nil {
 			slog.Error("agent: toolDefs marshal failed", "tool", definition.Name, "err", err)
 			continue
@@ -899,11 +905,12 @@ func (e *toolExecutor) capToolOutput(name string, tool *registeredTool, output s
 	return fmt.Sprintf("output was %d bytes; could not be saved to a file (%v); it has been discarded", originalBytes, err), "", originalBytes
 }
 
-func (e *toolExecutor) toolDetail(name string, input jsontext.Value) string {
-	if tool := e.findTool(name); tool != nil && tool.tool.Definition().Formatter != nil {
-		return tool.tool.Definition().Formatter.Summary(input, "")
+func (e *toolExecutor) toolDetail(name string, input jsontext.Value) (string, bool) {
+	tool := e.findTool(name)
+	if tool != nil && tool.tool.Definition().Formatter != nil {
+		return tool.tool.Definition().Formatter.Summary(input, ""), true
 	}
-	return fallbackDetail(name, input)
+	return fallbackDetail(name, input), tool != nil
 }
 
 func isMutationTool(name string) bool {

@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/cortex"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
 )
 
 func (m *model) enterSystemPicker() tea.Cmd {

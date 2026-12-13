@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestPostFeedbackSendsRecord(t *testing.T) {

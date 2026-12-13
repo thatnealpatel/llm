@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 var (

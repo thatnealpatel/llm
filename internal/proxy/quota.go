@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (

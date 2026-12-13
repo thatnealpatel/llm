@@ -11,9 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 func newCompactionAuditJournal(t *testing.T) *store.Journal {
@@ -91,7 +91,7 @@ func TestCompactionAuditNudgeLifecycle(t *testing.T) {
 						curator: scriptHandler{complete: (&laneCompactionProvider{}).respond},
 						nudge:   scriptHandler{complete: evaluator.respond},
 					})
-					params.Tools = []tools.Tool{newLaneTool("inspect", false, nil)}
+					params.Tools = []tools.Tool{newLaneTool("inspect", nil)}
 				}
 				running := startLaneAgent(t, params)
 				a := running.agent

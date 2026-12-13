@@ -16,7 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var errPathBlocked = errors.New("path is inside protected session state")

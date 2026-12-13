@@ -2265,12 +2265,12 @@ func TestChatToolRestrictions(t *testing.T) {
 		allowed []string
 		names   []string
 	}{
-		{name: "Ordinary", names: []string{"read", "tool_message"}},
+		{name: "Ordinary", names: []string{"read", "tool_task"}},
 		{name: "Final", allowed: []string{}},
 		{
 			name:    "Coordinate",
-			allowed: []string{"tool_message"},
-			names:   []string{"tool_message"},
+			allowed: []string{"tool_task"},
+			names:   []string{"tool_task"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2286,7 +2286,7 @@ func TestChatToolRestrictions(t *testing.T) {
 					writeJSON(t, w, `{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
 				}))
 				client := mustOpenAI(t, srv.Client(), srv.URL, "model", 0.5, testSampling{}, 0, OpenRouter, EffortNone)
-				defs := []ToolDef{{Name: "read", Schema: jsontext.Value(`{"type":"object"}`)}, {Name: "tool_message", Schema: jsontext.Value(`{"type":"object"}`)}}
+				defs := []ToolDef{{Name: "read", Schema: jsontext.Value(`{"type":"object"}`)}, {Name: "tool_task", Schema: jsontext.Value(`{"type":"object"}`)}}
 				if _, err := client.Complete(t.Context(), &Request{
 					Tools:        defs,
 					AllowedTools: test.allowed,

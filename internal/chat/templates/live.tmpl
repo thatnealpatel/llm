@@ -1,7 +1,4 @@
 {{define "live"}}
-{{if .BTWPending}}
-<span class="spinner btw-spinner" role="status" aria-label="/btw working"></span>
-{{end}}
 {{if .Response}}
 <article class="message assistant prose">
   {{if .HTML}}
@@ -22,6 +19,12 @@
 </article>
 {{end}}
 {{end}}
+
+{{define "command-status" -}}
+{{if or .BugPending .BTWPending -}}
+<span class="spinner" aria-hidden="true"></span><span class="command-status-label">{{if .BugPending}}Filing bug report{{if .BTWPending}} and answering /btw{{end}}{{else}}Answering /btw{{end}}</span>
+{{- end}}
+{{- end}}
 
 {{define "status"}}
 {{range .Status}}
@@ -82,7 +85,7 @@
   </li>
 </menu>
 {{else if eq .Overlay "feedback"}}
-<menu class="overlay">
+<menu class="overlay" data-feedback>
   <li class="overlay-title">feedback</li>
   <li>Write your feedback below and send it.</li>
   <li>

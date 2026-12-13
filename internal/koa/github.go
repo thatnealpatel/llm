@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
 )
 
 const githubAccept = "application/vnd.github+json"
@@ -79,19 +79,15 @@ func (k *koa) githubURL(ctx context.Context, method, rawURL string, body, v any)
 	return header, nil
 }
 
-func repoArgs(verb string, args []string, wantNumber bool) (string, int, []string, error) {
-	usage := fmt.Errorf("usage: koa issue %s <owner/repo> <num> [flags]", verb)
-	if !wantNumber {
-		usage = fmt.Errorf("usage: koa %s <owner/repo> [flags]", verb)
-	}
+func repoArgs(args []string, wantNumber bool) (string, int, []string, error) {
 	if len(args) == 0 || strings.Count(args[0], "/") != 1 || strings.HasPrefix(args[0], "-") {
-		return "", 0, nil, usage
+		return "", 0, nil, errUsage
 	}
 	if !wantNumber {
 		return args[0], 0, args[1:], nil
 	}
 	if len(args) < 2 {
-		return "", 0, nil, usage
+		return "", 0, nil, errUsage
 	}
 	n, err := strconv.Atoi(args[1])
 	if err != nil || n < 1 {
@@ -179,12 +175,12 @@ func (k *koa) provenance(ctx context.Context, target string) string {
 }
 
 func (k *koa) issueView(ctx context.Context, args []string) error {
-	repo, n, rest, err := repoArgs("view", args, true)
+	repo, n, rest, err := repoArgs(args, true)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 0 {
-		return errors.New("usage: koa issue view <owner/repo> <num>")
+		return errUsage
 	}
 	var issue jsontext.Value
 	if _, err := k.github(ctx, http.MethodGet, issueParts(repo, n), nil, nil, &issue); err != nil {
@@ -194,7 +190,7 @@ func (k *koa) issueView(ctx context.Context, args []string) error {
 }
 
 func (k *koa) issueCreate(ctx context.Context, args []string) error {
-	repo, _, rest, err := repoArgs("issue create", args, false)
+	repo, _, rest, err := repoArgs(args, false)
 	if err != nil {
 		return err
 	}
@@ -208,7 +204,7 @@ func (k *koa) issueCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	if *title == "" || fs.NArg() != 0 {
-		return errors.New("usage: koa issue create <owner/repo> -title <t> [-body <b>|-file <f>] [-label <l>]")
+		return errUsage
 	}
 	body, err := readBody(*inline, *file, false)
 	if err != nil {
@@ -249,7 +245,7 @@ func (k *koa) issueCreate(ctx context.Context, args []string) error {
 }
 
 func (k *koa) issueEdit(ctx context.Context, args []string) error {
-	repo, n, rest, err := repoArgs("edit", args, true)
+	repo, n, rest, err := repoArgs(args, true)
 	if err != nil {
 		return err
 	}
@@ -268,13 +264,13 @@ func (k *koa) issueEdit(ctx context.Context, args []string) error {
 		patch.Body = body
 	}
 	if patch.Title == nil && patch.Body == nil || fs.NArg() != 0 {
-		return errors.New("usage: koa issue edit <owner/repo> <num> [-title <t>] [-body <b>]")
+		return errUsage
 	}
 	return k.patchIssue(ctx, repo, n, patch, "")
 }
 
 func (k *koa) issueComment(ctx context.Context, args []string) error {
-	repo, n, rest, err := repoArgs("comment", args, true)
+	repo, n, rest, err := repoArgs(args, true)
 	if err != nil {
 		return err
 	}
@@ -286,7 +282,7 @@ func (k *koa) issueComment(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: koa issue comment <owner/repo> <num> [-body <b>|-file <f>]")
+		return errUsage
 	}
 	body, err := readBody(*inline, *file, true)
 	if err != nil {
@@ -302,7 +298,7 @@ func (k *koa) issueComment(ctx context.Context, args []string) error {
 }
 
 func (k *koa) issueClose(ctx context.Context, args []string) error {
-	repo, n, rest, err := repoArgs("close", args, true)
+	repo, n, rest, err := repoArgs(args, true)
 	if err != nil {
 		return err
 	}
@@ -316,7 +312,7 @@ func (k *koa) issueClose(ctx context.Context, args []string) error {
 	state, why := "closed", strings.ReplaceAll(*reason, " ", "_")
 	switch {
 	case fs.NArg() != 0 || *dupeof < 0:
-		return errors.New(`usage: koa issue close <owner/repo> <num> [-r completed|"not planned"] [-dupeof <n>]`)
+		return errUsage
 	case *dupeof > 0 && why != "completed":
 		return errors.New("-r and -dupeof are mutually exclusive")
 	case *dupeof > 0:
@@ -332,7 +328,7 @@ func (k *koa) issueClose(ctx context.Context, args []string) error {
 }
 
 func (k *koa) issueReopen(ctx context.Context, args []string) error {
-	repo, n, rest, err := repoArgs("reopen", args, true)
+	repo, n, rest, err := repoArgs(args, true)
 	if err != nil {
 		return err
 	}
@@ -343,7 +339,7 @@ func (k *koa) issueReopen(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: koa issue reopen <owner/repo> <num> [-c <comment>]")
+		return errUsage
 	}
 	state, why := "open", "reopened"
 	return k.patchIssue(ctx, repo, n, issuePatch{State: &state, StateReason: &why}, *comment)
@@ -363,12 +359,12 @@ func (k *koa) patchIssue(ctx context.Context, repo string, n int, patch issuePat
 }
 
 func (k *koa) labelList(ctx context.Context, args []string) error {
-	repo, _, rest, err := repoArgs("label list", args, false)
+	repo, _, rest, err := repoArgs(args, false)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 0 {
-		return errors.New("usage: koa label list <owner/repo>")
+		return errUsage
 	}
 	all := []label{}
 	var page []label
@@ -389,7 +385,7 @@ func (k *koa) labelList(ctx context.Context, args []string) error {
 
 func (k *koa) searchIssues(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: koa search issues <query>")
+		return errUsage
 	}
 	result := searchResult{Items: []jsontext.Value{}}
 	var page searchResult

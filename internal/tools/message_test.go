@@ -3,29 +3,23 @@ package tools
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 	"testing"
 )
 
-func TestMessageToolShape(t *testing.T) {
-	def := MessageTool().Definition()
-	if got, want := def.Name, MessageName; got != want {
-		t.Errorf("Name = %q, want %q", got, want)
-	}
-}
-
-func TestMessageToolValidation(t *testing.T) {
+func TestTaskMessageValidation(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		input   string
 		wantErr error
 	}{
-		{"BadJSON", `{`, errInvalidMessageInput},
-		{"EmptyTarget", `{"target":"   ","body":"hi"}`, errEmptyMessageTarget},
-		{"UnknownField", `{"target":"x","body":"hi","unknown":false}`, errInvalidMessageInput},
-		{"MissingBody", `{"target":"x"}`, errInvalidMessageInput},
-		{"EmptyBody", `{"target":"x","body":""}`, errEmptyMessageBody},
+		{"MissingTarget", `{"op":"message","body":"hi"}`, errEmptyMessageTarget},
+		{"EmptyTarget", `{"op":"message","target":"   ","body":"hi"}`, errEmptyMessageTarget},
+		{"UnknownField", `{"op":"message","target":"x","body":"hi","unknown":false}`, errUnknownInputField},
+		{"MissingBody", `{"op":"message","target":"x"}`, errEmptyMessageBody},
+		{"EmptyBody", `{"op":"message","target":"x","body":""}`, errEmptyMessageBody},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			called := false
@@ -33,7 +27,7 @@ func TestMessageToolValidation(t *testing.T) {
 				called = true
 				return MessageResponse{Delivered: 1}, nil
 			}
-			result := MessageTool().Run(WithMessageHandler(testContext(t), handler), jsontext.Value(test.input))
+			result := TaskTool().Run(WithMessageHandler(t.Context(), handler), jsontext.Value(test.input))
 			if !errors.Is(result.Error, test.wantErr) {
 				t.Errorf("error = %v, want %v", result.Error, test.wantErr)
 			}
@@ -44,7 +38,7 @@ func TestMessageToolValidation(t *testing.T) {
 	}
 }
 
-func TestMessageToolOutcomes(t *testing.T) {
+func TestTaskMessageOutcomes(t *testing.T) {
 	errDeadTarget := errors.New("dead target")
 	for _, test := range []struct {
 		name      string
@@ -66,7 +60,7 @@ func TestMessageToolOutcomes(t *testing.T) {
 				}
 				return MessageResponse{Delivered: test.delivered}, test.err
 			}
-			result := MessageTool().Run(WithMessageHandler(testContext(t), handler), jsontext.Value(`{"target":"x","body":"go"}`))
+			result := TaskTool().Run(WithMessageHandler(t.Context(), handler), jsontext.Value(`{"op":"message","target":"x","body":"go"}`))
 			if test.err != nil {
 				if !errors.Is(result.Error, test.err) {
 					t.Errorf("error = %v, want %v", result.Error, test.err)
@@ -83,13 +77,58 @@ func TestMessageToolOutcomes(t *testing.T) {
 	}
 }
 
-func TestMessageToolReportsPartialDelivery(t *testing.T) {
+func TestTaskMessageReportsPartialDelivery(t *testing.T) {
 	errStopped := errors.New("second recipient stopped")
 	handler := func(context.Context, MessageRequest) (MessageResponse, error) {
 		return MessageResponse{Delivered: 1}, errStopped
 	}
-	result := MessageTool().Run(WithMessageHandler(testContext(t), handler), jsontext.Value(`{"target":"x","body":"go"}`))
+	result := TaskTool().Run(WithMessageHandler(t.Context(), handler), jsontext.Value(`{"op":"message","target":"x","body":"go"}`))
 	if !errors.Is(result.Error, errStopped) || !errors.Is(result.Error, errPartialDelivery) {
 		t.Errorf("error = %v, want partial delivery wrapping %v", result.Error, errStopped)
+	}
+}
+
+func TestTaskMessageRoutesReservedTargets(t *testing.T) {
+	errDenied := errors.New("role denied")
+	for _, test := range []struct {
+		target string
+		output string
+		err    error
+	}{
+		{target: "parent", output: "parent accepted"},
+		{target: "yah:feedback", output: "Agent feedback durably recorded."},
+		{target: "yah:feedback", err: errDenied},
+	} {
+		t.Run(test.target, func(t *testing.T) {
+			calls := 0
+			ctx := WithTaskHandler(t.Context(), func(context.Context, TaskRequest) TaskResponse {
+				t.Fatal("message routed to task handler")
+				return TaskResponse{}
+			})
+			ctx = WithMessageHandler(ctx, func(_ context.Context, request MessageRequest) (MessageResponse, error) {
+				calls++
+				if got, want := request.Target, test.target; got != want {
+					t.Errorf("target = %q, want %q", got, want)
+				}
+				if got, want := request.Body, "report\nwith details"; got != want {
+					t.Errorf("body = %q, want %q", got, want)
+				}
+				return MessageResponse{Output: test.output}, test.err
+			})
+			input, err := json.Marshal(map[string]string{"op": "message", "target": test.target, "body": "report\nwith details"})
+			if err != nil {
+				t.Fatalf("marshal input: %v", err)
+			}
+			result := TaskTool().Run(ctx, input)
+			if got, want := calls, 1; got != want {
+				t.Errorf("handler calls = %d, want %d", got, want)
+			}
+			if !errors.Is(result.Error, test.err) {
+				t.Errorf("error = %v, want %v", result.Error, test.err)
+			}
+			if got, want := result.Output, test.output; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
 	}
 }

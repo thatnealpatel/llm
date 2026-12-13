@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 var (
@@ -20,7 +21,10 @@ var (
 	errDegenerateStream = errors.New("codex: unfinished function call exceeded argument delta limit")
 )
 
-const maxFunctionCallArgumentDeltas = 10_000
+const (
+	maxFunctionCallArgumentDeltas = 10_000
+	maxOtherEventTypes            = 16
+)
 
 // Responses SSE event discriminators.
 // Only events the reference CLI acts
@@ -53,6 +57,7 @@ type streamMetadata struct {
 	FirstOutputElapsed time.Duration
 	Elapsed            time.Duration
 	TerminalEvent      string
+	OtherEvents        []string
 }
 
 type streamEventCounts struct {
@@ -71,7 +76,7 @@ type streamEventCounts struct {
 	Other                      int
 }
 
-func (c *streamEventCounts) add(event string) {
+func (c *streamEventCounts) add(event string) bool {
 	switch event {
 	case eventCreated:
 		c.Created++
@@ -99,7 +104,9 @@ func (c *streamEventCounts) add(event string) {
 		c.ReasoningTextDelta++
 	default:
 		c.Other++
+		return false
 	}
+	return true
 }
 
 type countingReader struct {
@@ -118,6 +125,7 @@ type streamError struct {
 	Message  string
 	PlanType string
 	ResetsAt int64
+	Fields   []string
 }
 
 func (e *streamError) Error() string {
@@ -195,7 +203,12 @@ func (a *streamAccumulator) observe(event string, elapsed time.Duration) {
 		a.out.Stream.FirstOutputElapsed = elapsed
 	}
 	a.out.Stream.EventCount++
-	a.out.Stream.EventCounts.add(event)
+	if !a.out.Stream.EventCounts.add(event) {
+		other := &a.out.Stream.OtherEvents
+		if len(*other) < maxOtherEventTypes && !slices.Contains(*other, event) {
+			*other = append(*other, event)
+		}
+	}
 	switch event {
 	case eventCompleted, eventIncomplete, eventFailed:
 		a.out.Stream.TerminalEvent = event
@@ -220,6 +233,7 @@ func (a *streamAccumulator) handle(event string, payload []byte, cb llm.StreamCa
 		a.reasoningPartBreak()
 		return false, nil
 	case eventCreated:
+		a.created(payload)
 		return false, nil
 	default:
 		// response.in_progress,
@@ -232,6 +246,7 @@ func (a *streamAccumulator) handle(event string, payload []byte, cb llm.StreamCa
 		// still terminates: the backend
 		// sometimes signals failure that way.
 		if isErrorPayload(payload) {
+			a.out.Stream.TerminalEvent = event
 			return false, newStreamError(payload)
 		}
 		return false, nil
@@ -244,7 +259,7 @@ func (a *streamAccumulator) complete(event string, payload []byte) error {
 		return fmt.Errorf("codex: parse %s: %w", event, err)
 	}
 	a.out.Usage = usageFromMetadata(metadata.Usage)
-	a.out.GenerationID = metadata.ProviderGenerationID
+	a.out.GenerationID = cmp.Or(metadata.ProviderGenerationID, a.out.GenerationID)
 	a.out.Status = metadata.FinishReason
 	a.out.ServiceTier = metadata.ServiceTier
 	if a.out.Status == "" {
@@ -252,6 +267,12 @@ func (a *streamAccumulator) complete(event string, payload []byte) error {
 	}
 	a.out.Reasoning = a.reasoning.String()
 	return nil
+}
+
+func (a *streamAccumulator) created(payload []byte) {
+	if metadata, err := DecodeUsage(payload); err == nil {
+		a.out.GenerationID = metadata.ProviderGenerationID
+	}
 }
 
 // outputItemDone is the authoritative source for function-call
@@ -363,20 +384,39 @@ func newStreamError(payload []byte) error {
 		Message:  ep.Message,
 		PlanType: ep.PlanType,
 		ResetsAt: ep.ResetsAt,
+		Fields:   errorFields(payload),
 	}
 }
 
-func isErrorPayload(payload []byte) bool {
+func errorObject(payload []byte) jsontext.Value {
 	var env struct {
 		Error    jsontext.Value `json:"error"`
 		Response struct {
 			Error jsontext.Value `json:"error"`
 		} `json:"response"`
 	}
-	if err := json.Unmarshal(payload, &env); err != nil {
-		return false
+	if json.Unmarshal(payload, &env) != nil {
+		return nil
 	}
-	return nonNullJSON(env.Error) || nonNullJSON(env.Response.Error)
+	if nonNullJSON(env.Error) {
+		return env.Error
+	}
+	if nonNullJSON(env.Response.Error) {
+		return env.Response.Error
+	}
+	return nil
+}
+
+func errorFields(payload []byte) []string {
+	var fields map[string]jsontext.Value
+	if object := errorObject(payload); object == nil || json.Unmarshal(object, &fields) != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(fields))
+}
+
+func isErrorPayload(payload []byte) bool {
+	return errorObject(payload) != nil
 }
 
 func nonNullJSON(raw jsontext.Value) bool {

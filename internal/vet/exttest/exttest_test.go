@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/exttest"
+	"patel.codes/llm/internal/vet/exttest"
 )
 
 const flaggedSingle = `package security_test // want "external test package security_test is not sanctioned"

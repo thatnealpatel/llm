@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json/jsontext"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/tools"
 )
 
 // taskChildren answers one
@@ -177,9 +177,12 @@ type cancelingRequest struct {
 	cause    error
 }
 
-// taskOpRequest carries a tool_task op
-// the owner answers on its own.
-type taskOpRequest struct {
+type startBashRequest struct {
+	response chan error
+	call     toolCall
+}
+
+type taskTailRequest struct {
 	response chan tools.TaskResponse
 	task     tools.TaskRequest
 }

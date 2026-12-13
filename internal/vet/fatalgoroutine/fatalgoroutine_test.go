@@ -71,7 +71,7 @@ func BenchmarkCallbacks(b *check.B) {
 import "testing"
 func production(t *testing.T) { go func() { t.Fatal("failed") }() }
 `,
-		"patel.codes/yah/internal/vet/fixture/callbacks_test.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/callbacks_test.go": `package fixture
 import "testing"
 func TestSelf(t *testing.T) { go func() { t.Fatal("failed") }() }
 `,
@@ -80,5 +80,5 @@ func TestSelf(t *testing.T) { go func() { t.Fatal("failed") }() }
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/llm/internal/vet/fixture")
 }

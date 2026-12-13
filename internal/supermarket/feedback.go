@@ -17,9 +17,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/security"
-	sessionstore "patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/security"
+	sessionstore "patel.codes/llm/internal/store"
 )
 
 type feedbackLog struct {

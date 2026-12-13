@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
 )
 
 func loadConfig(path string) (*security.ProxyConfig, error) {

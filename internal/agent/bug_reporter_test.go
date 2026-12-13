@@ -3,8 +3,8 @@ package agent
 import (
 	"testing"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 	"slices"
 )
 

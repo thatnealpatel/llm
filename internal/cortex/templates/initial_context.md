@@ -6,7 +6,7 @@ Your Gerrit project is `{{.Location.GerritProject}}`, mapped to `{{.Location.Dir
 `yah fs propose` uploads described commits. A commit carrying an existing change's `Change-Id:` becomes a new patch set of that change.
 In private workspaces, `tool_bash` prepares the Lake cache for builds.
 {{else}}You are in the mapped project directory. Its files return to the accepted tip every 15 seconds; ignored files stay.
-To inspect accepted history without opening a workspace, run `jj --ignore-working-copy -R {{shellQuote .Location.HistoryStore}} log -n 30 -r 'ancestors(trunk())'`.
+To inspect accepted history without opening a workspace, run `yah fs log -n 30 -r 'ancestors(trunk())'` from the mapped project root.
 Run `yah fs workspace` to change the project, or `yah fs checkout <num>` to revise an existing change.
 Build Lean in the project directory only under `flock .lake/lockfile lake build`.
 {{end}}{{end}}

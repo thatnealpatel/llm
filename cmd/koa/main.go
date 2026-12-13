@@ -5,13 +5,14 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"patel.codes/yah/internal/koa"
+	"patel.codes/llm/internal/koa"
 	"tailscale.com/client/local"
 )
 
@@ -35,6 +36,9 @@ func main() {
 			SessionTag: tag,
 			Gerrit:     os.Getenv("KOA_GERRIT"),
 		}, args)
+	}
+	if err == flag.ErrHelp {
+		os.Exit(2)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "koa: "+err.Error())

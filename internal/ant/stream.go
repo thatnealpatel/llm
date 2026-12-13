@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 type usage struct {

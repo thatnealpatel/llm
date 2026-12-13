@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,8 @@ import (
 	"uuid"
 
 	"mvdan.cc/sh/v3/syntax"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yfs"
 )
 
 const (
@@ -32,7 +34,9 @@ const (
 var (
 	bashSchema = Parameters{
 		Properties: map[string]Property{
-			"command": {Type: "string", Description: "Shell command to execute"},
+			"command":         {Type: "string", Description: "Shell command to execute"},
+			"background":      {Type: "string", Description: "Omit to wait for completion. To run asynchronously, supply a slug (1-64 ASCII letters, digits, dots, underscores, or hyphens, starting with a letter or digit)."},
+			"timeout_seconds": {Type: "integer", Description: "Command timeout in seconds (0 disables the deadline in either mode). Defaults to 0 in the foreground and 900 in the background."},
 		},
 		Required: []string{"command"},
 	}
@@ -51,7 +55,6 @@ func BashTool() *Bash {
 			Name:        BashName,
 			Description: bashDescription,
 			Schema:      bashSchema,
-			Background:  true,
 			Verb:        "%",
 			Formatter:   bashFormatter{},
 		},
@@ -73,23 +76,61 @@ func (b *Bash) Definition() *Definition {
 }
 
 type bashInput struct {
-	Command string `json:"command"`
+	Command    string  `json:"command"`
+	Background *string `json:"background,omitempty"`
+	Timeout    *int64  `json:"timeout_seconds,omitempty"`
+}
+
+type BashCommand struct {
+	Command    string
+	Background string
+	Timeout    time.Duration
+}
+
+func ParseBash(input jsontext.Value) (BashCommand, error) {
+	in, err := Unmarshal[bashInput](bashSchema, input)
+	if err != nil {
+		return BashCommand{}, fmt.Errorf("invalid bash input: %w", err)
+	}
+	if strings.TrimSpace(in.Command) == "" {
+		return BashCommand{}, errors.New("empty command")
+	}
+	cmd := BashCommand{Command: in.Command}
+	if in.Background != nil {
+		if !taskSlugPattern.MatchString(*in.Background) {
+			return BashCommand{}, fmt.Errorf("invalid background slug: %q", *in.Background)
+		}
+		cmd.Background = *in.Background
+		cmd.Timeout = 15 * time.Minute
+	}
+	if in.Timeout != nil {
+		if *in.Timeout < 0 || *in.Timeout > math.MaxInt64/int64(time.Second) {
+			return BashCommand{}, errors.New("timeout_seconds out of range")
+		}
+		cmd.Timeout = time.Duration(*in.Timeout) * time.Second
+	}
+	return cmd, nil
 }
 
 func (b *Bash) Run(ctx context.Context, input jsontext.Value) Result {
-	in, err := Unmarshal[bashInput](bashSchema, input)
+	cmd, err := ParseBash(input)
 	if err != nil {
-		return Result{Error: fmt.Errorf("invalid bash input: %w", err)}
+		return Result{Error: err}
 	}
-	if strings.TrimSpace(in.Command) == "" {
-		return Result{Error: fmt.Errorf("empty command")}
+	if cmd.Background != "" || cmd.Timeout != 0 {
+		return Result{Error: ErrNoInvocationAuthority}
 	}
-	if isProhibited(in.Command) {
-		return Result{Error: fmt.Errorf("%w: %s", errDangerousCommand, in.Command)}
+	return b.RunCommand(ctx, cmd.Command)
+}
+
+func (b *Bash) RunCommand(ctx context.Context, command string) Result {
+	if isProhibited(command) {
+		return Result{Error: fmt.Errorf("%w: %s", errDangerousCommand, command)}
 	}
 
-	// Skip the AST checks if parsing fails. They are not a security barrier.
-	file, err := syntax.NewParser().Parse(strings.NewReader(in.Command), "")
+	// Skip the AST checks if parsing fails. They are not a security
+	// barrier.
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
 		file = nil
 	}
@@ -101,12 +142,12 @@ func (b *Bash) Run(ctx context.Context, input jsontext.Value) Result {
 	if scopeErr != nil {
 		return Result{Error: scopeErr}
 	}
-	if b.PrepareLakeBuild != nil && strings.Contains(in.Command, "lake build") {
+	if b.PrepareLakeBuild != nil && strings.Contains(command, "lake build") {
 		if err := b.PrepareLakeBuild(ctx, scope.root); err != nil {
 			return Result{Error: err}
 		}
 	}
-	return b.execute(ctx, in.Command, scope.root)
+	return b.execute(ctx, command, scope.root)
 }
 
 func (b *Bash) execute(ctx context.Context, command, dir string) Result {
@@ -200,8 +241,13 @@ func configureBashCommand(cmd *exec.Cmd, dir string, out io.Writer) {
 	cmd.Env = systemdEnv()
 	cmd.Env = append(cmd.Env, "NO_COLOR=1", "TERM=dumb", "EDITOR=/bin/false", "GIT_TERMINAL_PROMPT=0")
 	if id := security.SessionID; id != "" {
+		rider, _, err := yfs.PolicyPath(security.HomeDir, dir)
+		if err != nil {
+			rider = ""
+		}
 		cmd.Env = append(cmd.Env, "YAH_SESSION="+id,
-			"YAH_WORKSPACES="+filepath.Join(security.Root, "jj", id, "workspaces"))
+			"YAH_WORKSPACES="+filepath.Join(security.Root, "jj", id, "workspaces"),
+			"YAH_PROJECT_RIDER="+rider)
 	}
 }
 

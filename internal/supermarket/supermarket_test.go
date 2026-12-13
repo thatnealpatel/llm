@@ -18,7 +18,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestLogQueryWire(t *testing.T) {

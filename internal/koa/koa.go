@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,8 +17,8 @@ import (
 	"time"
 	"unicode"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 var (
@@ -47,69 +48,6 @@ type Env struct {
 	Gerrit     string
 }
 
-// Usage is the koa help text.
-const Usage = `usage: koa <noun> <verb> [args]
-       koa notify MARKDOWN
-
-notify (via tag:yah-proxy):
-  notify MARKDOWN    send a Markdown notification with a session link if YAH_SESSION is set
-
-gerrit (selected by KOA_GERRIT):
-  gerrit abandon <change> [<message>]
-  gerrit submit <change>
-  gerrit view <change>
-  gerrit patch <change> [<patchset>]
-  gerrit comment <change> [<loc>] [-resolved] <message>
-  gerrit comment <change> -reply <comment-id> [-resolved] <message>
-  gerrit comment <change> -F <file.jsonl|->
-
-issue (GitHub, via tag:yah-proxy):
-  issue view    <owner/repo> <num>
-  issue create  <owner/repo> -title <t> [-body <b>|-file <f>] [-label <l>]
-  issue edit    <owner/repo> <num> [-title <t>] [-body <b>]
-  issue comment <owner/repo> <num> [-body <b>|-file <f>]
-  issue close   <owner/repo> <num> [-r completed|"not planned"] [-dupeof <n>]
-  issue reopen  <owner/repo> <num> [-c <comment>]
-
-label (GitHub, via tag:yah-proxy):
-  label list <owner/repo>
-
-gomote (via tag:yah-proxy):
-  gomote builders          list upstream builders
-  gomote create BUILDER
-
-search:
-  search cls [-n <limit>] <query>     raw Gerrit query, default -n 25
-  search issues <query>               raw GitHub query
-
-oeis (via tag:yah-supermarket):
-  oeis show <AXXXXXX>
-  oeis search <query>
-  oeis match <1,2,3,...>
-
-erdos (via tag:yah-supermarket):
-  erdos list
-  erdos search <query>
-
-wiki (via tag:yah-supermarket):
-  wiki article <title>
-  wiki links <title>
-  wiki search <query>
-
-<change>  Change-Id, change number, or project~branch~Change-Id
-<loc>     path | path:12 | path:12-20 | /COMMIT_MSG:5
-          (new side of the current patch set; path must be in the change)
--F        one {"at":"<loc>","message":"..."} per line; posted as one review
-
-KOA_GERRIT unset or supermarket uses tag:yah-supermarket.
-KOA_GERRIT=go reads all projects on https://go-review.googlesource.com
-anonymously; commands that modify changes are unavailable.
-
-All agents share one supermarket Gerrit identity: owner:self matches every agent's
-CLs. Use yah fs propose to upload changes and comment:<session-id> to find
-changes stamped with a session marker.
-`
-
 // SessionTag returns the selected agent
 // session marker, or empty when its ID
 // is absent.
@@ -132,17 +70,41 @@ func SessionTag() (string, error) {
 
 // Run executes one koa command.
 func Run(ctx context.Context, env *Env, args []string) error {
-	if len(args) == 0 || isHelp(args[0]) || len(args) >= 2 && isHelp(args[1]) {
-		_, err := fmt.Fprint(env.Stdout, Usage)
-		return err
+	if len(args) == 0 {
+		return help(env, "", false)
+	}
+	if args[0] == "help" {
+		return help(env, strings.Join(args[1:], " "), false)
+	}
+	if helpFlag(args[0]) {
+		return help(env, "", true)
 	}
 	name, rest := args[0], args[1:]
+	if len(rest) > 0 && (helpFlag(rest[0]) || rest[0] == "help") {
+		return help(env, name, true)
+	}
 	if name != "notify" {
 		if len(rest) == 0 {
-			return fmt.Errorf("%s requires a verb\n\n%s", name, Usage)
+			return fmt.Errorf("%s requires a verb; run 'koa help %s' for details", name, name)
 		}
 		name, rest = name+" "+rest[0], rest[1:]
+		if len(rest) > 0 && helpFlag(rest[0]) {
+			return help(env, name, true)
+		}
 	}
+	err := run(ctx, env, name, rest)
+	if err == flag.ErrHelp {
+		return help(env, name, true)
+	}
+	if err == errUsage {
+		t, _ := lookupTopic(name)
+		return fmt.Errorf("usage: %s", t.usage())
+	}
+	return err
+}
+
+func run(ctx context.Context, env *Env, name string, rest []string) error {
+	noun, verb, _ := strings.Cut(name, " ")
 	k := &koa{env: env, bases: map[string]string{}}
 	switch name {
 	case "gerrit abandon", "gerrit comment", "gerrit submit", "gerrit view", "gerrit patch", "search cls":
@@ -190,24 +152,20 @@ func Run(ctx context.Context, env *Env, args []string) error {
 	case "label list":
 		return k.labelList(ctx, rest)
 	case "gomote create", "gomote builders":
-		return k.gomote(ctx, args[1], rest)
+		return k.gomote(ctx, verb, rest)
 	case "search cls":
 		return k.searchCLs(ctx, rest)
 	case "search issues":
 		return k.searchIssues(ctx, rest)
 	case "oeis show", "oeis search", "oeis match":
-		return k.retrieve(ctx, args[0], security.PathOeis, args[1], rest)
+		return k.retrieve(ctx, noun, security.PathOeis, verb, rest)
 	case "erdos list", "erdos search":
-		return k.retrieve(ctx, args[0], security.PathErdos, args[1], rest)
+		return k.retrieve(ctx, noun, security.PathErdos, verb, rest)
 	case "wiki article", "wiki links", "wiki search":
-		return k.retrieve(ctx, args[0], security.PathWikipedia, args[1], rest)
+		return k.retrieve(ctx, noun, security.PathWikipedia, verb, rest)
 	default:
-		return fmt.Errorf("unknown command %q\n\n%s", name, Usage)
+		return fmt.Errorf("unknown command %q; run 'koa help' for available commands", name)
 	}
-}
-
-func isHelp(arg string) bool {
-	return arg == "-h" || arg == "-help" || arg == "--help" || arg == "help"
 }
 
 type koa struct {

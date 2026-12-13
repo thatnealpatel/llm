@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/yfspath"
 )
 
 func (r *Replica) runProjections(ctx context.Context, policies <-chan policy) {

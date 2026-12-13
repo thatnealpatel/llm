@@ -10,7 +10,7 @@ import (
 	"strings"
 	"text/template"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var (

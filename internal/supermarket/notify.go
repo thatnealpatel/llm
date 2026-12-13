@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 
@@ -32,13 +32,14 @@ var (
 )
 
 type clWatcher struct {
-	client        *http.Client
-	localClient   *local.Client
-	logger        *slog.Logger
-	nonMerged     map[int]bool
-	comments      map[int]*clCommentState
-	issueUpdates  map[int]issueUpdateState
-	issueClosures chan watchedCL
+	client       *http.Client
+	localClient  *local.Client
+	logger       *slog.Logger
+	nonMerged    map[int]bool
+	comments     map[int]*clCommentState
+	issueUpdates map[int]issueUpdateState
+	merges       chan watchedCL
+	config       *Config
 }
 
 type watchedCL struct {
@@ -64,28 +65,26 @@ type clCommentState struct {
 	seen    map[string]bool
 }
 
-func newCLWatcher(localClient *local.Client, logger *slog.Logger) *clWatcher {
+func newCLWatcher(localClient *local.Client, logger *slog.Logger, config *Config) *clWatcher {
 	return &clWatcher{
-		client:        &http.Client{CheckRedirect: yetwork.RejectRedirect},
-		localClient:   localClient,
-		logger:        logger,
-		nonMerged:     make(map[int]bool),
-		comments:      make(map[int]*clCommentState),
-		issueUpdates:  make(map[int]issueUpdateState),
-		issueClosures: make(chan watchedCL, issueCloseQueueSize),
+		client:       &http.Client{CheckRedirect: yetwork.RejectRedirect},
+		localClient:  localClient,
+		logger:       logger,
+		nonMerged:    make(map[int]bool),
+		comments:     make(map[int]*clCommentState),
+		issueUpdates: make(map[int]issueUpdateState),
+		merges:       make(chan watchedCL, 100),
+		config:       config,
 	}
 }
 
 func (w *clWatcher) run(ctx context.Context) {
-	closuresDone := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
-		defer close(closuresDone)
-		w.runIssueClosures(ctx)
+		defer close(done)
+		w.runMerges(ctx)
 	}()
-	// Every exit below follows ctx
-	// cancellation; join the in-flight
-	// closure.
-	defer func() { <-closuresDone }()
+	defer func() { <-done }()
 	ticker := time.NewTicker(clPollInterval)
 	defer ticker.Stop()
 	for {
@@ -97,6 +96,24 @@ func (w *clWatcher) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func (w *clWatcher) runMerges(ctx context.Context) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case cl := <-w.merges:
+			w.closeFixedIssues(ctx, cl)
+			target := w.config.Projects[cl.Project].PushOnHumanMerge
+			if target == "" || ctx.Err() != nil {
+				continue
+			}
+			if err := w.publishHumanMerge(ctx, cl, target); err != nil {
+				w.logger.Warn("publish merged CL", "cl", cl.Number, "project", cl.Project, "target", target, "err", err)
+			}
 		}
 	}
 }
@@ -172,7 +189,11 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 		// GitHub applied them.
 		delete(w.nonMerged, cl.Number)
 		if seen {
-			w.queueIssueClosure(cl)
+			select {
+			case w.merges <- cl:
+			default:
+				w.logger.Warn("merged CL queue is full", "cl", cl.Number, "project", cl.Project)
+			}
 		}
 	} else {
 		w.nonMerged[cl.Number] = true

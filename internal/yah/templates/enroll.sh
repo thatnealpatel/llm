@@ -14,9 +14,9 @@ if [ -z "$gobin" ]; then
 fi
 go_dir=$(dirname "$(command -v go)")
 export GOPROXY=http://{{.Mirror}},https://proxy.golang.org
-export GONOPROXY=none GONOSUMDB=patel.codes/yah GOAUTH=off GOTOOLCHAIN=auto
+export GONOPROXY=none GONOSUMDB=patel.codes/llm GOAUTH=off GOTOOLCHAIN=auto
 export GOINSECURE={{.Mirror}} GOBIN="$gobin"
-go install patel.codes/yah/cmd/...@latest
+go install patel.codes/llm/cmd/...@latest
 
 mkdir -p "$HOME/.config/yahd"
 cat >"$HOME/.config/yahd/config.toml" <<'CONFIG'

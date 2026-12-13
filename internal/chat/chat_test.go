@@ -14,23 +14,26 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"golang.org/x/net/websocket"
 	markup "patel.codes/render"
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/tui"
+	"patel.codes/llm/internal/chat/templates"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/tui"
 )
 
 const testUUID = "11111111-1111-4111-8111-111111111111"
 
 type stubSubmitter struct {
-	result  tui.SubmitKind
-	mu      sync.Mutex
-	texts   []string
-	working atomic.Bool
+	result   tui.SubmitKind
+	mu       sync.Mutex
+	texts    []string
+	feedback []string
+	working  atomic.Bool
 }
 
 func (s *stubSubmitter) Submit(_ context.Context, text string) tui.SubmitKind {
@@ -40,6 +43,13 @@ func (s *stubSubmitter) Submit(_ context.Context, text string) tui.SubmitKind {
 	return s.result
 }
 
+func (s *stubSubmitter) SubmitFeedback(_ context.Context, text string) tui.SubmitKind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.feedback = append(s.feedback, text)
+	return tui.SubmitCommand
+}
+
 func (*stubSubmitter) Cancel() {}
 
 func (*stubSubmitter) Pick(int) {}
@@ -47,6 +57,8 @@ func (*stubSubmitter) Pick(int) {}
 func (*stubSubmitter) Dismiss() {}
 
 func (*stubSubmitter) CancelWork() {}
+
+func (*stubSubmitter) Directory() string { return "~/project" }
 
 func (*stubSubmitter) Live() tui.Live { return tui.Live{} }
 
@@ -77,6 +89,10 @@ func (s *blockedSubmitter) Submit(ctx context.Context, _ string) tui.SubmitKind 
 	}
 }
 
+func (*blockedSubmitter) SubmitFeedback(context.Context, string) tui.SubmitKind {
+	return tui.SubmitUnavailable
+}
+
 func (*blockedSubmitter) Cancel() {}
 
 func (*blockedSubmitter) Pick(int) {}
@@ -84,6 +100,8 @@ func (*blockedSubmitter) Pick(int) {}
 func (*blockedSubmitter) Dismiss() {}
 
 func (*blockedSubmitter) CancelWork() {}
+
+func (*blockedSubmitter) Directory() string { return "" }
 
 func (*blockedSubmitter) Live() tui.Live { return tui.Live{} }
 
@@ -118,13 +136,46 @@ func TestShellIsStateIndependent(t *testing.T) {
 	}
 }
 
+func TestChatHead(t *testing.T) {
+	s := &stubSubmitter{}
+	s.working.Store(true)
+	w := serve(t, NewHandler(s, testJournal(t), nil), http.MethodHead, chatPath())
+	if w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Fatalf("HEAD status %d with %d body bytes", w.Code, w.Body.Len())
+	}
+	for name, want := range map[string]string{
+		"Yah-Session":   testUUID,
+		"Yah-Directory": "~/project",
+		"Yah-Working":   "true",
+	} {
+		if got := w.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestChatSessionLink(t *testing.T) {
+	h := NewHandler(&stubSubmitter{}, testJournal(t), nil)
+	if got, want := serve(t, h, http.MethodGet, chatPath()+"?session="+testUUID).Code, http.StatusOK; got != want {
+		t.Errorf("matching link status = %d, want %d", got, want)
+	}
+	if got, want := serve(t, h, http.MethodGet, chatPath()+"?session=other").Code, http.StatusNotFound; got != want {
+		t.Errorf("stale link status = %d, want %d", got, want)
+	}
+	srv := httptest.NewTestServer(t, h)
+	if ws, err := openSocket(t, srv, "?session=other&after=1", "http://example.com"); err == nil {
+		ws.Close()
+		t.Error("reconnected to a different session")
+	}
+}
+
 func TestAgentActivityPreview(t *testing.T) {
 	view := liveView{Live: tui.Live{Rows: []tui.Row{
 		{Label: "main"},
 		{Key: "child-id", Label: "worker"},
 		{Key: "task:123", Task: true, Label: "worker", Preview: "running\n<script>"},
 	}}}
-	body, err := render("agents", view)
+	body, err := templates.Render("agents", view)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,14 +199,61 @@ func TestAgentActivityPreview(t *testing.T) {
 	}
 }
 
-func TestBTWLiveFragments(t *testing.T) {
-	view := liveView{Live: tui.Live{BTWPending: true}}
-	body, err := render("live", view)
-	if err != nil || !strings.Contains(string(body), "btw-spinner") {
-		t.Fatalf("pending indicator: %q, %v", body, err)
-	}
-	view.Live = tui.Live{Overlay: "btw", Text: "answer <example>"}
-	body, err = render("overlay", view)
+type liveSubmitter struct {
+	stubSubmitter
+	live atomic.Pointer[tui.Live]
+}
+
+func (s *liveSubmitter) Live() tui.Live { return *s.live.Load() }
+
+func TestSocketCommandStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &liveSubmitter{}
+		s.live.Store(&tui.Live{BugPending: true})
+		srv := httptest.NewTestServer(t, NewHandler(s, testJournal(t), nil))
+		ws := dialSocket(t, srv, "", "http://example.com")
+		defer ws.Close()
+		if err := ws.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		check := func(label string) {
+			t.Helper()
+			for {
+				message := receiveMessage(t, ws)
+				switch message.Type {
+				case "working":
+					if message.Working {
+						t.Error("pending command reported as foreground work")
+					}
+				case "live":
+					if strings.Contains(message.HTML, "spinner") {
+						t.Error("pending indicator duplicated in live fragment")
+					}
+				case "command-status":
+					if label == "" {
+						if message.HTML != "" {
+							t.Errorf("cleared command status = %q, want empty", message.HTML)
+						}
+					} else if strings.Count(message.HTML, `class="spinner"`) != 1 || !strings.Contains(message.HTML, ">"+label+"</span>") {
+						t.Errorf("command status = %q, want one spinner with %q", message.HTML, label)
+					}
+					return
+				}
+			}
+		}
+		check("Filing bug report")
+		s.live.Store(&tui.Live{BugPending: true, BTWPending: true})
+		check("Filing bug report and answering /btw")
+		s.live.Store(&tui.Live{BTWPending: true})
+		check("Answering /btw")
+		s.live.Store(&tui.Live{})
+		check("")
+	})
+}
+
+func TestBTWResultOverlay(t *testing.T) {
+	view := liveView{Live: tui.Live{Overlay: "btw", Text: "answer <example>"}}
+	body, err := templates.Render("overlay", view)
 	if err != nil || !strings.Contains(string(body), "<dialog") || !strings.Contains(string(body), "answer &lt;example&gt;") {
 		t.Fatalf("answer dialog: %q, %v", body, err)
 	}
@@ -242,6 +340,30 @@ func TestSocketSubmitUpdateAndReplay(t *testing.T) {
 			t.Errorf("replay contains first = %t, want %t", got, want)
 		}
 	})
+}
+
+func TestSocketRoutesFeedbackSeparately(t *testing.T) {
+	submitter := &stubSubmitter{result: tui.SubmitAccepted}
+	srv := httptest.NewTestServer(t, NewHandler(submitter, testJournal(t), nil))
+	ws := dialSocket(t, srv, "", "http://example.com")
+	defer ws.Close()
+	receiveMessage(t, ws)
+
+	for _, frame := range []clientMessage{{Text: "ordinary chat"}, {Type: "feedback", Text: "explicit feedback"}} {
+		if err := hermes.Frame.Send(ws, frame); err != nil {
+			t.Fatalf("send %q: %v", frame.Text, err)
+		}
+		for receiveMessage(t, ws).Type != "submit" {
+		}
+	}
+	submitter.mu.Lock()
+	defer submitter.mu.Unlock()
+	if got, want := submitter.texts, []string{"ordinary chat"}; !slices.Equal(got, want) {
+		t.Errorf("ordinary submissions = %q, want %q", got, want)
+	}
+	if got, want := submitter.feedback, []string{"explicit feedback"}; !slices.Equal(got, want) {
+		t.Errorf("feedback submissions = %q, want %q", got, want)
+	}
 }
 
 func TestSocketBackpressureCancelsBlockedSubmit(t *testing.T) {
@@ -387,7 +509,7 @@ func TestCompactionStyle(t *testing.T) {
 		{llm.RoleUser, summary, false},
 	} {
 		view := (&handler{}).recordView(store.MessageRecord{Role: tc.role, Message: llm.Message{Text: tc.text}}, 1, nil)
-		body, err := render("record", view)
+		body, err := templates.Render("record", view)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -419,7 +541,7 @@ func TestRecordViewPreservesEnvelopeText(t *testing.T) {
 			if got, want := view.Text, text; got != want {
 				t.Errorf("text = %q, want %q", got, want)
 			}
-			body, err := render("record", view)
+			body, err := templates.Render("record", view)
 			if err != nil {
 				t.Fatalf("render record: %v", err)
 			}
@@ -436,9 +558,18 @@ func TestTranscriptProjectsCompactMessages(t *testing.T) {
 	assistant := llm.Message{
 		Role: llm.RoleAssistant,
 		Text: "answer <img src=x onerror=alert(1)>",
-		ToolCalls: []llm.ToolCall{{
-			ID: "call_1", Name: tools.ReadName, Input: jsontext.Value(`{"path":"<secret>"}`),
-		}},
+		ToolCalls: []llm.ToolCall{
+			{
+				ID:    "call_1",
+				Name:  tools.ReadName,
+				Input: jsontext.Value(`{"path":"<secret>"}`),
+			},
+			{
+				ID:    "call_2",
+				Name:  "toolash",
+				Input: jsontext.Value(`{}`),
+			},
+		},
 		Reasoning: []llm.ReasoningBlock{
 			{
 				Model:     "model",
@@ -449,6 +580,8 @@ func TestTranscriptProjectsCompactMessages(t *testing.T) {
 		},
 	}
 	tool := llm.ToolMessage("call_1", "TOOL_OUTPUT_SECRET")
+	unknown := llm.ToolMessage("call_2", "unknown tool: toolash")
+	unknown.IsError = true
 	if _, err := journal.CommitAssistantToolUnit(
 		store.MessageInput{
 			Role:      assistant.Role,
@@ -456,6 +589,7 @@ func TestTranscriptProjectsCompactMessages(t *testing.T) {
 			Reasoning: "VISIBLE_REASONING_SECRET",
 		},
 		store.MessageInput{Role: tool.Role, Msg: marshalMessage(t, tool)},
+		store.MessageInput{Role: unknown.Role, Msg: marshalMessage(t, unknown)},
 	); err != nil {
 		t.Fatalf("AppendAssistantToolUnit: %v", err)
 	}
@@ -463,7 +597,8 @@ func TestTranscriptProjectsCompactMessages(t *testing.T) {
 	body := renderTranscript(t, journal, displays)
 	for _, fragment := range []string{
 		`class="message user" data-seq="2" data-cursor="2"`,
-		`class="message assistant prose with-tools" data-seq="3" data-cursor="4"`,
+		`class="message assistant prose with-tools" data-seq="3" data-cursor="5"`,
+		`<span class="tool-verb">tool not in current registry: &#34;toolash&#34;</span>`,
 		`<p>answer </p>`, `<span class="tool-verb">read</span>`,
 		`&lt;secret&gt; · 18 B · 1 lines`, "first\n&lt;script&gt;alert(1)&lt;/script&gt;",
 	} {
@@ -475,6 +610,11 @@ func TestTranscriptProjectsCompactMessages(t *testing.T) {
 		if got, want := strings.Contains(body, forbidden), false; got != want {
 			t.Errorf("body contains %q = %t, want %t", forbidden, got, want)
 		}
+	}
+	body = renderTranscript(t, journal, nil)
+	const historical = `<span class="tool-verb">tool not in current registry: &#34;tool_read&#34;</span>`
+	if got, want := strings.Contains(body, historical), true; got != want {
+		t.Errorf("replay without read tool contains %q = %t, want %t", historical, got, want)
 	}
 }
 
@@ -655,7 +795,7 @@ func renderTranscript(t *testing.T, journal *store.Journal, displays map[string]
 	if err != nil {
 		t.Fatalf("records after: %v", err)
 	}
-	body, err := render("records", records)
+	body, err := templates.Render("records", records)
 	if err != nil {
 		t.Fatalf("render records: %v", err)
 	}
@@ -757,7 +897,7 @@ func marshalMessage(t *testing.T, message llm.Message) jsontext.Value {
 }
 
 func TestLiveFrameReplacesInvalidDisplayBytes(t *testing.T) {
-	body, err := render("live", liveView{Live: tui.Live{Notice: "a\xffb"}})
+	body, err := templates.Render("live", liveView{Live: tui.Live{Notice: "a\xffb"}})
 	if err != nil {
 		t.Fatal(err)
 	}

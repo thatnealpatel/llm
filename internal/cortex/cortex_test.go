@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/yfs"
 )
 
 var update = flag.Bool("update", false, "rewrite golden prompt files and prune stale prompt goldens")
@@ -73,7 +73,7 @@ func TestSystemPromptGolden(t *testing.T) {
 			if err != nil {
 				return "", err
 			}
-			names := []string{"tool_read", "tool_ytop", "tool_think", "tool_subagent", "tool_message", "tool_yield"}
+			names := []string{"tool_read", "tool_think", "tool_subagent", "tool_task", "tool_yield"}
 			guidance, err := ToolGuidance("child", names)
 			if err != nil {
 				return "", err
@@ -85,7 +85,6 @@ func TestSystemPromptGolden(t *testing.T) {
 				Enrolled:      true,
 				Directory:     "/home/dev/p/yah",
 				GerritProject: "yah",
-				HistoryStore:  "/home/dev/.yah/vcs/-home-dev-p-yah",
 			})
 		}},
 	}
@@ -147,7 +146,7 @@ func TestSystemPromptPreservesTemplateSyntax(t *testing.T) {
 }
 
 func TestSystemPromptPartsToolsSplit(t *testing.T) {
-	names := []string{"tool_read", "tool_edit", "tool_openalex", "tool_yield"}
+	names := []string{"tool_bash", "tool_task", "tool_yield"}
 	parts, err := SystemPromptParts("", names, false, "")
 	if err != nil {
 		t.Fatalf("SystemPromptParts: %v", err)
@@ -180,7 +179,6 @@ func TestToolGuidanceRendersOnlyAuthorizedHeadings(t *testing.T) {
 		{"OpenAlex", "tool_openalex"},
 		{"Fetch", "tool_fetch"},
 		{"Subagent", "tool_subagent"},
-		{"Message", "tool_message"},
 		{"Yield", "tool_yield"},
 	}
 	toolNames := make([]string, 0, len(tools))
@@ -266,13 +264,15 @@ func TestSystemPromptAndSubagentShareRenderer(t *testing.T) {
 }
 
 func TestToolGuidanceRejectsMissingTemplate(t *testing.T) {
-	_, err := ToolGuidance("child", []string{"tool_missing"})
-	if !errors.Is(err, ErrUnknownToolTemplate) {
-		t.Errorf("ToolGuidance error = %v, want %v", err, ErrUnknownToolTemplate)
+	for _, name := range []string{"tool_missing", "tool_message"} {
+		_, err := ToolGuidance("child", []string{name})
+		if !errors.Is(err, ErrUnknownToolTemplate) {
+			t.Errorf("ToolGuidance(%q) error = %v, want %v", name, err, ErrUnknownToolTemplate)
+		}
 	}
 }
 
-func TestMessageGuidanceUsesAgentType(t *testing.T) {
+func TestTaskMessageGuidanceUsesAgentType(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		agentType string
@@ -284,19 +284,19 @@ func TestMessageGuidanceUsesAgentType(t *testing.T) {
 		{
 			name:      "Main",
 			agentType: "main",
-			names:     []string{"tool_message"},
+			names:     []string{"tool_task"},
 			message:   true,
 			feedback:  true,
 		},
 		{
 			name:      "Child",
 			agentType: "child",
-			names:     []string{"tool_message"},
+			names:     []string{"tool_task"},
 			message:   true,
 			parent:    true,
 		},
 		{
-			name:      "MainWithoutMessage",
+			name:      "MainWithoutTask",
 			agentType: "main",
 			names:     []string{"tool_read"},
 		},
@@ -306,14 +306,14 @@ func TestMessageGuidanceUsesAgentType(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ToolGuidance: %v", err)
 			}
-			if present := strings.Contains(got, "### `tool_message`"); present != tc.message {
+			if present := strings.Contains(got, "Delivery is one-way"); present != tc.message {
 				t.Errorf("message guidance present = %t, want %t", present, tc.message)
 			}
 			if present := strings.Contains(got, "yah:feedback"); present != tc.feedback {
 				t.Errorf("dispatch feedback present = %t, want %t", present, tc.feedback)
 			}
-			if present, want := strings.Contains(got, "### `tool_message`: Steer a direct subagent"), tc.feedback; present != want {
-				t.Errorf("main steering guidance present = %t, want %t", present, want)
+			if present := strings.Contains(got, "running direct children by slug"); present != tc.message {
+				t.Errorf("direct child steering guidance present = %t, want %t", present, tc.message)
 			}
 			if present := strings.Contains(got, "Use `target: parent`"); present != tc.parent {
 				t.Errorf("parent reporting guidance present = %t, want %t", present, tc.parent)

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestIssueCreateUsesOnlyLocalProvenance(t *testing.T) {

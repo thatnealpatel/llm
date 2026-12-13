@@ -9,7 +9,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-const pkgPrefix = "patel.codes/yah/internal/vet/"
+const pkgPrefix = "patel.codes/llm/internal/vet/"
 
 // Analyzers skip their own infrastructure.
 func IsSelfPkg(pass *analysis.Pass) bool {

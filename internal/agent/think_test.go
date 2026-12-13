@@ -16,10 +16,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 type thinkWireRequest struct {
@@ -212,22 +211,9 @@ func TestThinkFormatter(t *testing.T) {
 	t.Parallel()
 	var formatter thinkFormatter
 	input := jsontext.Value(`{"system_prompt":"secret system","message":"secret message"}`)
-	for _, profile := range []string{"", "maths", "code"} {
-		t.Run(profile, func(t *testing.T) {
-			input := jsontext.Value(fmt.Sprintf(`{"profile":%q,"system_prompt":"secret system","message":"secret message"}`, profile))
-			want := "sys: 2 tokens · msg: 2 tokens"
-			if profile != "" {
-				want = profile + " · " + want
-			}
-			if got := formatter.Summary(input, "ignored"); got != want {
-				t.Errorf("short formatter = %q, want %q", got, want)
-			}
-		})
-	}
-	for _, forbidden := range []string{"secret system", "secret message"} {
-		if strings.Contains(formatter.Summary(input, "ignored"), forbidden) {
-			t.Errorf("short formatter contains prompt %q = true, want false", forbidden)
-		}
+	want := "sys: 2 tokens · msg: 2 tokens"
+	if got := formatter.Summary(input, "ignored"); got != want {
+		t.Errorf("short formatter = %q, want %q", got, want)
 	}
 	if got, want := formatter.Summary(jsontext.Value(`{`), ""), ""; got != want {
 		t.Errorf("invalid short formatter = %q, want %q", got, want)
@@ -256,11 +242,6 @@ func TestThinkInputLimit(t *testing.T) {
 			input: thinkInput{SystemPrompt: strings.Repeat("~^", 25_001), Message: strings.Repeat("~^", 25_001)},
 			want:  errThinkInputLimit,
 		},
-		{
-			name:  "ProfileLimit",
-			input: thinkInput{SystemPrompt: strings.Repeat("~^", 49_975), Profile: "maths"},
-			want:  errThinkInputLimit,
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			input := tt.input
@@ -269,14 +250,6 @@ func TestThinkInputLimit(t *testing.T) {
 			}
 			if input.Message == "" {
 				input.Message = "question"
-			}
-			if input.Profile == "maths" {
-				rawTokens := cortex.EstimateTokens(input.SystemPrompt) + cortex.EstimateTokens(input.Message)
-				prefixedTokens := cortex.EstimateTokens(strings.TrimSpace(thinkMathsSystemPrompt)+"\n\n"+input.SystemPrompt) + cortex.EstimateTokens(input.Message)
-				t.Logf("input estimates: raw=%d, prefixed=%d", rawTokens, prefixedTokens)
-				if rawTokens >= 100_000 || prefixedTokens <= 100_000 {
-					t.Fatalf("got raw %d, prefixed %d tokens, want raw < 100000 < prefixed", rawTokens, prefixedTokens)
-				}
 			}
 			raw, err := json.Marshal(input)
 			if err != nil {
@@ -338,226 +311,199 @@ func decodeThinkOutput(t *testing.T, result tools.Result) thinkOutput {
 func TestThinkComparison(t *testing.T) {
 	t.Parallel()
 	const (
-		kernel  = " \nCaller kernel.\n\t"
+		system  = " \nCaller system.\n\t"
 		message = " \nCaller question.\n\t"
 	)
-	for _, profile := range []string{"", "maths", "code"} {
-		name := profile
-		if name == "" {
-			name = "Empty"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				started := make(chan string, 2)
-				release := make(chan struct{})
-				server := httptest.NewTestServer(t, sseOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if got, want := r.Header.Get("X-Session"), "think-session"; got != want {
-						t.Errorf("session = %q, want %q", got, want)
-					}
-					system := kernel
-					switch profile {
-					case "maths":
-						system = strings.TrimSpace(thinkMathsSystemPrompt) + "\n\n" + kernel
-					case "code":
-						system = strings.TrimSpace(thinkCodeSystemPrompt) + "\n\n" + kernel
-					}
-					if r.Header.Get("X-Backend") == "ant" {
-						var request map[string]any
-						if err := json.UnmarshalRead(r.Body, &request); err != nil {
-							t.Errorf("decode request: %v", err)
-							return
-						}
-						want := map[string]any{
-							"cache_control": map[string]any{"type": "ephemeral"},
-							"model":         thinkAntModel, "max_tokens": float64(128000), "stream": true,
-							"system":        system,
-							"messages":      []any{map[string]any{"role": "user", "content": message}},
-							"thinking":      map[string]any{"type": "adaptive", "display": "summarized", "block_binding": map[string]any{"prefix_mismatch_behavior": "drop_block"}},
-							"output_config": map[string]any{"effort": "low"},
-						}
-						if !reflect.DeepEqual(request, want) {
-							t.Errorf("request = %v, want %v", request, want)
-						}
-						started <- "ant"
-						<-release
-						writeThinkAntResponse(t, w, "fable answer")
-						return
-					}
-					var body map[string]jsontext.Value
-					if err := json.UnmarshalRead(r.Body, &body); err != nil {
-						t.Errorf("decode request: %v", err)
-						return
-					}
-					if _, present := body["prompt_cache_key"]; present {
-						t.Errorf("prompt cache key present = %t, want false", present)
-					}
-					encoded, err := json.Marshal(body)
-					if err != nil {
-						t.Errorf("encode request: %v", err)
-						return
-					}
-					var request thinkWireRequest
-					if err := json.Unmarshal(encoded, &request); err != nil {
-						t.Errorf("decode request: %v", err)
-						return
-					}
-					if got, want := request.Model, thinkModel; got != want {
-						t.Errorf("model = %q, want %q", got, want)
-					}
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan string, 2)
+		release := make(chan struct{})
+		server := httptest.NewTestServer(t, sseOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got, want := r.Header.Get("X-Session"), "think-session"; got != want {
+				t.Errorf("session = %q, want %q", got, want)
+			}
+			if r.Header.Get("X-Backend") == "ant" {
+				var request map[string]any
+				if err := json.UnmarshalRead(r.Body, &request); err != nil {
+					t.Errorf("decode request: %v", err)
+					return
+				}
+				want := map[string]any{
+					"cache_control": map[string]any{"type": "ephemeral"},
+					"model":         thinkAntModel, "max_tokens": float64(128000), "stream": true,
+					"system":        system,
+					"messages":      []any{map[string]any{"role": "user", "content": message}},
+					"thinking":      map[string]any{"type": "adaptive", "display": "summarized", "block_binding": map[string]any{"prefix_mismatch_behavior": "drop_block"}},
+					"output_config": map[string]any{"effort": "low"},
+				}
+				if !reflect.DeepEqual(request, want) {
+					t.Errorf("request = %v, want %v", request, want)
+				}
+				started <- "ant"
+				<-release
+				writeThinkAntResponse(t, w, "fable answer")
+				return
+			}
+			var body map[string]jsontext.Value
+			if err := json.UnmarshalRead(r.Body, &body); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			if _, present := body["prompt_cache_key"]; present {
+				t.Errorf("prompt cache key present = %t, want false", present)
+			}
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Errorf("encode request: %v", err)
+				return
+			}
+			var request thinkWireRequest
+			if err := json.Unmarshal(encoded, &request); err != nil {
+				t.Errorf("decode request: %v", err)
+				return
+			}
+			if got, want := request.Model, thinkModel; got != want {
+				t.Errorf("model = %q, want %q", got, want)
+			}
 
-					started <- "codex"
-					<-release
-					if got, want := len(request.Input), 2; got != want {
-						t.Errorf("messages = %d, want %d", got, want)
-						return
-					}
-					if p := request.Input[0]; p.Role != "developer" || len(p.Content) != 1 || p.Content[0].Text != system {
-						t.Errorf("developer prompt = %+v, want %q", p, system)
-					}
-					if got, want := request.Input[1].Role, "user"; got != want {
-						t.Errorf("role = %q, want %q", got, want)
-					}
-					if got, want := len(request.Input[1].Content), 1; got != want {
-						t.Errorf("content blocks = %d, want %d", got, want)
-						return
-					}
-					if got, want := request.Input[1].Content[0].Text, message; got != want {
-						t.Errorf("message = %q, want %q", got, want)
-					}
-					if got, want := len(request.Tools), 0; got != want {
-						t.Errorf("tools = %d, want %d", got, want)
-					}
-					if got, want := request.Reasoning.Effort, "medium"; got != want {
-						t.Errorf("effort = %q, want %q", got, want)
-					}
-					if got, want := request.Reasoning.MaxTokens, 0; got != want {
-						t.Errorf("thinking budget = %d, want %d", got, want)
-					}
-					writeThinkResponse(t, w, "astra answer < 10", "incomplete")
-				})))
-				journal := newLaneCompactionJournal(t)
-				parent := startLaneAgent(t, Params{SessionID: testSessionID, Persister: journal}).agent
-				tool := ThinkTool("think-session", server.URL, thinkModels(t), stubCatalog(), server.Client(), nil)
-				raw, err := json.Marshal(thinkInput{
-					Profile:      profile,
-					SystemPrompt: kernel,
-					Message:      message,
-				})
-				if err != nil {
-					t.Fatalf("marshal input: %v", err)
-				}
-				done := make(chan tools.Result, 1)
-				go func() { done <- tool.Run(withToolOwner(t.Context(), parent), raw) }()
-				first, second := <-started, <-started
-				if first == second {
-					t.Errorf("started = %q, %q, want distinct backends", first, second)
-				}
-				close(release)
-				result := <-done
-				if result.Error != nil {
-					t.Fatalf("think run: %v", result.Error)
-				}
-				out := decodeThinkOutput(t, result)
-				if out.ComparisonID == "" {
-					t.Fatalf("comparison ID = %q, want non-empty", out.ComparisonID)
-				}
-				records, err := journal.Records()
-				if err != nil {
-					t.Fatalf("Records: %v", err)
-				}
-				var comparison thinkComparison
-				count := 0
-				for _, record := range records {
-					if record.Name == "think_comparison" {
-						count++
-						if err := json.Unmarshal(record.Data, &comparison); err != nil {
-							t.Fatalf("decode diagnostic: %v", err)
-						}
-					}
-				}
-				if got, want := count, 1; got != want {
-					t.Fatalf("diagnostics = %d, want %d", got, want)
-				}
-				if got, want := comparison.ComparisonID, out.ComparisonID; got != want {
-					t.Errorf("comparison ID = %q, want %q", got, want)
-				}
-				if got, want := comparison.Input, (thinkInput{
-					Profile:      profile,
-					SystemPrompt: kernel,
-					Message:      message,
-				}); got != want {
-					t.Errorf("input = %+v, want %+v", got, want)
-				}
-				system := kernel
-				if profile == "maths" {
-					system = strings.TrimSpace(thinkMathsSystemPrompt) + "\n\n" + kernel
-				}
-				if profile == "code" {
-					system = strings.TrimSpace(thinkCodeSystemPrompt) + "\n\n" + kernel
-				}
-				if got, want := comparison.SystemPrompt, system; got != want {
-					t.Errorf("built system = %q, want %q", got, want)
-				}
-				backends := make([]string, 0, 2)
-				for i, candidate := range comparison.Candidates {
-					backends = append(backends, candidate.Backend)
-					if candidate.Response == nil || candidate.Response.Provenance == nil {
-						t.Fatalf("candidate %d missing response or provenance", i)
-					}
-					wantText, wantID, wantModel, wantEffort, wantReason, wantThinking := "astra answer < 10", "gen-1", thinkModel, thinkEffort, llm.StopMaxTokens, "weighing options"
-					if candidate.Backend == "ant" {
-						wantText, wantID, wantModel, wantEffort, wantReason, wantThinking = "fable answer", "msg-ant", thinkAntModel+"[1m]", llm.EffortLow, llm.StopEndTurn, "summary"
-					}
-					if got, want := candidate.Model, wantModel; got != want {
-						t.Errorf("model = %q, want %q", got, want)
-					}
-					if got, want := candidate.Effort, wantEffort; got != want {
-						t.Errorf("effort = %q, want %q", got, want)
-					}
-					if got, want := candidate.Response.Provenance.GenerationID, wantID; got != want {
-						t.Errorf("generation = %q, want %q", got, want)
-					}
-					if got, want := candidate.Response.Reasoning, wantThinking; got != want {
-						t.Errorf("reasoning = %q, want %q", got, want)
-					}
-					if got, want := candidate.Response.Text, wantText; got != want {
-						t.Errorf("response text = %q, want %q", got, want)
-					}
-					viewIndex := slices.Index(comparison.ViewOrder[:], candidate.Backend)
-					if viewIndex < 0 {
-						t.Fatalf("view order = %q, want backend %q", comparison.ViewOrder, candidate.Backend)
-					}
-					if got, want := out.Candidates[viewIndex], (thinkCandidate{Text: wantText, StopReason: wantReason}); got != want {
-						t.Errorf("candidate = %+v, want %+v", got, want)
-					}
-				}
-				if got, want := backends, []string{"codex", "ant"}; !slices.Equal(got, want) {
-					t.Errorf("backends = %q, want %q", got, want)
-				}
-				var public map[string]jsontext.Value
-				if err := json.Unmarshal([]byte(result.Output), &public); err != nil {
-					t.Fatalf("decode public output: %v", err)
-				}
-				if got, want := len(public), 2; got != want {
-					t.Errorf("output fields = %d, want %d", got, want)
-				}
-				var candidates []map[string]jsontext.Value
-				if err := json.Unmarshal(public["candidates"], &candidates); err != nil {
-					t.Fatalf("decode candidates: %v", err)
-				}
-				for _, candidate := range candidates {
-					if got, want := len(candidate), 2; got != want {
-						t.Errorf("candidate fields = %d, want %d", got, want)
-					}
-				}
-				for _, forbidden := range []string{"\\u003c", "provenance", "reasoning", "medium", "claude-", "gpt-", "gen-1", "msg-ant"} {
-					if strings.Contains(result.Output, forbidden) {
-						t.Errorf("output contains %q, want anonymous unescaped answers", forbidden)
-					}
-				}
-			})
+			started <- "codex"
+			<-release
+			if got, want := len(request.Input), 2; got != want {
+				t.Errorf("messages = %d, want %d", got, want)
+				return
+			}
+			if p := request.Input[0]; p.Role != "developer" || len(p.Content) != 1 || p.Content[0].Text != system {
+				t.Errorf("developer prompt = %+v, want %q", p, system)
+			}
+			if got, want := request.Input[1].Role, "user"; got != want {
+				t.Errorf("role = %q, want %q", got, want)
+			}
+			if got, want := len(request.Input[1].Content), 1; got != want {
+				t.Errorf("content blocks = %d, want %d", got, want)
+				return
+			}
+			if got, want := request.Input[1].Content[0].Text, message; got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			if got, want := len(request.Tools), 0; got != want {
+				t.Errorf("tools = %d, want %d", got, want)
+			}
+			if got, want := request.Reasoning.Effort, "medium"; got != want {
+				t.Errorf("effort = %q, want %q", got, want)
+			}
+			if got, want := request.Reasoning.MaxTokens, 0; got != want {
+				t.Errorf("thinking budget = %d, want %d", got, want)
+			}
+			writeThinkResponse(t, w, "astra answer < 10", "incomplete")
+		})))
+		journal := newLaneCompactionJournal(t)
+		parent := startLaneAgent(t, Params{SessionID: testSessionID, Persister: journal}).agent
+		tool := ThinkTool("think-session", server.URL, thinkModels(t), stubCatalog(), server.Client(), nil)
+		raw, err := json.Marshal(thinkInput{
+			SystemPrompt: system,
+			Message:      message,
 		})
-	}
+		if err != nil {
+			t.Fatalf("marshal input: %v", err)
+		}
+		done := make(chan tools.Result, 1)
+		go func() { done <- tool.Run(withToolOwner(t.Context(), parent), raw) }()
+		first, second := <-started, <-started
+		if first == second {
+			t.Errorf("started = %q, %q, want distinct backends", first, second)
+		}
+		close(release)
+		result := <-done
+		if result.Error != nil {
+			t.Fatalf("think run: %v", result.Error)
+		}
+		out := decodeThinkOutput(t, result)
+		if out.ComparisonID == "" {
+			t.Fatalf("comparison ID = %q, want non-empty", out.ComparisonID)
+		}
+		records, err := journal.Records()
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		var comparison thinkComparison
+		count := 0
+		for _, record := range records {
+			if record.Name == "think_comparison" {
+				count++
+				if err := json.Unmarshal(record.Data, &comparison); err != nil {
+					t.Fatalf("decode diagnostic: %v", err)
+				}
+			}
+		}
+		if got, want := count, 1; got != want {
+			t.Fatalf("diagnostics = %d, want %d", got, want)
+		}
+		if got, want := comparison.ComparisonID, out.ComparisonID; got != want {
+			t.Errorf("comparison ID = %q, want %q", got, want)
+		}
+		if got, want := comparison.Input, (thinkInput{
+			SystemPrompt: system,
+			Message:      message,
+		}); got != want {
+			t.Errorf("input = %+v, want %+v", got, want)
+		}
+		backends := make([]string, 0, 2)
+		for i, candidate := range comparison.Candidates {
+			backends = append(backends, candidate.Backend)
+			if candidate.Response == nil || candidate.Response.Provenance == nil {
+				t.Fatalf("candidate %d missing response or provenance", i)
+			}
+			wantText, wantID, wantModel, wantEffort, wantReason, wantThinking := "astra answer < 10", "gen-1", thinkModel, thinkEffort, llm.StopMaxTokens, "weighing options"
+			if candidate.Backend == "ant" {
+				wantText, wantID, wantModel, wantEffort, wantReason, wantThinking = "fable answer", "msg-ant", thinkAntModel+"[1m]", llm.EffortLow, llm.StopEndTurn, "summary"
+			}
+			if got, want := candidate.Model, wantModel; got != want {
+				t.Errorf("model = %q, want %q", got, want)
+			}
+			if got, want := candidate.Effort, wantEffort; got != want {
+				t.Errorf("effort = %q, want %q", got, want)
+			}
+			if got, want := candidate.Response.Provenance.GenerationID, wantID; got != want {
+				t.Errorf("generation = %q, want %q", got, want)
+			}
+			if got, want := candidate.Response.Reasoning, wantThinking; got != want {
+				t.Errorf("reasoning = %q, want %q", got, want)
+			}
+			if got, want := candidate.Response.Text, wantText; got != want {
+				t.Errorf("response text = %q, want %q", got, want)
+			}
+			viewIndex := slices.Index(comparison.ViewOrder[:], candidate.Backend)
+			if viewIndex < 0 {
+				t.Fatalf("view order = %q, want backend %q", comparison.ViewOrder, candidate.Backend)
+			}
+			if got, want := out.Candidates[viewIndex], (thinkCandidate{Text: wantText, StopReason: wantReason}); got != want {
+				t.Errorf("candidate = %+v, want %+v", got, want)
+			}
+		}
+		if got, want := backends, []string{"codex", "ant"}; !slices.Equal(got, want) {
+			t.Errorf("backends = %q, want %q", got, want)
+		}
+		var public map[string]jsontext.Value
+		if err := json.Unmarshal([]byte(result.Output), &public); err != nil {
+			t.Fatalf("decode public output: %v", err)
+		}
+		if got, want := len(public), 2; got != want {
+			t.Errorf("output fields = %d, want %d", got, want)
+		}
+		var candidates []map[string]jsontext.Value
+		if err := json.Unmarshal(public["candidates"], &candidates); err != nil {
+			t.Fatalf("decode candidates: %v", err)
+		}
+		for _, candidate := range candidates {
+			if got, want := len(candidate), 2; got != want {
+				t.Errorf("candidate fields = %d, want %d", got, want)
+			}
+		}
+		for _, forbidden := range []string{"\\u003c", "provenance", "reasoning", "medium", "claude-", "gpt-", "gen-1", "msg-ant"} {
+			if strings.Contains(result.Output, forbidden) {
+				t.Errorf("output contains %q, want anonymous unescaped answers", forbidden)
+			}
+		}
+	})
 }
 
 func TestThinkFailures(t *testing.T) {
@@ -607,7 +553,7 @@ func TestThinkFailures(t *testing.T) {
 				cat = llm.NewFrozenCatalog(nil)
 			}
 			tool := ThinkTool("session", server.URL, thinkModels(t), cat, server.Client(), nil)
-			raw := jsontext.Value(`{"profile":"","system_prompt":"system","message":"question"}`)
+			raw := jsontext.Value(`{"system_prompt":"system","message":"question"}`)
 			result := tool.Run(withToolOwner(t.Context(), parent), raw)
 			if !errors.Is(result.Error, tt.wantErr) {
 				t.Errorf("error = %v, want %v", result.Error, tt.wantErr)
@@ -668,7 +614,7 @@ func TestThinkJournalFailure(t *testing.T) {
 	})))
 	parent := startLaneAgent(t, Params{SessionID: testSessionID, Persister: &recordingPersister{fail: true}}).agent
 	tool := ThinkTool("session", server.URL, thinkModels(t), stubCatalog(), server.Client(), nil)
-	result := tool.Run(withToolOwner(t.Context(), parent), jsontext.Value(`{"profile":"","system_prompt":"system","message":"question"}`))
+	result := tool.Run(withToolOwner(t.Context(), parent), jsontext.Value(`{"system_prompt":"system","message":"question"}`))
 	if !errors.Is(result.Error, errThinkJournal) {
 		t.Errorf("error = %v, want %v", result.Error, errThinkJournal)
 	}
@@ -692,7 +638,7 @@ func TestThinkCancellationJoinsBoth(t *testing.T) {
 		ctx, cancel := context.WithCancel(withToolOwner(t.Context(), parent))
 		done := make(chan tools.Result, 1)
 		go func() {
-			done <- tool.Run(ctx, jsontext.Value(`{"profile":"","system_prompt":"system","message":"question"}`))
+			done <- tool.Run(ctx, jsontext.Value(`{"system_prompt":"system","message":"question"}`))
 		}()
 		<-started
 		<-started
@@ -736,17 +682,5 @@ func TestThinkRejectsEmptyPrompts(t *testing.T) {
 				t.Errorf("error = %v, want %v", result.Error, errThinkPrompt)
 			}
 		})
-	}
-}
-
-func TestThinkRejectsInvalidProfile(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewTestServer(t, sseOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("unexpected inference request")
-	})))
-	tool := ThinkTool("session", server.URL, thinkModels(t), stubCatalog(), server.Client(), nil)
-	result := tool.Run(t.Context(), jsontext.Value(`{"profile":"invalid","system_prompt":"system","message":"question"}`))
-	if !errors.Is(result.Error, errThinkProfile) {
-		t.Errorf("error = %v, want %v", result.Error, errThinkProfile)
 	}
 }

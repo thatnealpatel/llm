@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 type PromptPolicy string

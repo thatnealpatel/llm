@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func validateCompactionEnd(r Record) error {

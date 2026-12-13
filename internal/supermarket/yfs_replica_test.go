@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yfs"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"

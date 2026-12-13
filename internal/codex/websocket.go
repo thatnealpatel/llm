@@ -16,9 +16,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (

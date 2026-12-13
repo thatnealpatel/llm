@@ -2,45 +2,20 @@ package tools
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
 )
 
-const (
-	MessageName = "tool_message"
-
-	// MessageParentTarget is the reserved
-	// target a subagent uses to message the
-	// agent that spawned it.
-	MessageParentTarget = "parent"
-
-	messageDescription = `Send a message to a destination available to this agent role.`
-)
-
-var messageSchema = Parameters{
-	Properties: map[string]Property{
-		"target": {Type: "string", Description: `Recipient selector described in the role-specific tool guidance.`},
-		"body":   {Type: "string", Description: "Message text."},
-	},
-	Required: []string{"target", "body"},
-}
-
-func MessageTool() *Function {
-	return NewFunction(&Definition{
-		Name:        MessageName,
-		Description: messageDescription,
-		Schema:      messageSchema,
-		Verb:        "message",
-	}, runMessage)
-}
+// MessageParentTarget is the reserved
+// target a subagent uses to message the
+// agent that spawned it.
+const MessageParentTarget = "parent"
 
 var (
-	errInvalidMessageInput = errors.New("invalid message input")
-	errEmptyMessageTarget  = errors.New("message target is empty")
-	errEmptyMessageBody    = errors.New("message body is empty")
-	errPartialDelivery     = errors.New("partial message delivery")
+	errEmptyMessageTarget = errors.New("message target is empty")
+	errEmptyMessageBody   = errors.New("message body is empty")
+	errPartialDelivery    = errors.New("partial message delivery")
 )
 
 type partialDeliveryError struct {
@@ -56,11 +31,7 @@ func (e *partialDeliveryError) Unwrap() []error {
 	return []error{errPartialDelivery, e.err}
 }
 
-func runMessage(ctx context.Context, input jsontext.Value) Result {
-	in, err := Unmarshal[MessageRequest](messageSchema, input)
-	if err != nil {
-		return Result{Error: fmt.Errorf("%w: %w", errInvalidMessageInput, err)}
-	}
+func runMessage(ctx context.Context, in MessageRequest) Result {
 	if strings.TrimSpace(in.Target) == "" {
 		return Result{Error: errEmptyMessageTarget}
 	}

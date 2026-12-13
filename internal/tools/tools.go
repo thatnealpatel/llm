@@ -9,7 +9,6 @@ package tools
 import (
 	"context"
 	"encoding/json/jsontext"
-	"strings"
 )
 
 // NamePrefix is the common prefix for all tool names.
@@ -38,15 +37,9 @@ type Definition struct {
 	// set a nonempty Verb.
 	Verb string
 
-	// Background opts the tool into
-	// background tasks, unless Terminal is
-	// set.
-	Background bool
-
 	// Terminal completes the turn after
 	// a successful sole invocation is
-	// journaled. Terminal tools cannot run
-	// in the background.
+	// journaled.
 	Terminal bool
 
 	// Formatter supplies one-line tool
@@ -132,32 +125,4 @@ type Result struct {
 type BashExecution struct {
 	ProcessExited        bool
 	ScopeStoppedOrAbsent bool // Final stop succeeded or the unit was not loaded.
-}
-
-// ParseToolNames splits the raw list on colons
-// without normalizing tokens.
-func ParseToolNames(raw string) map[string]bool {
-	if raw == "" {
-		return nil
-	}
-	allowed := make(map[string]bool)
-	for name := range strings.SplitSeq(raw, ":") {
-		allowed[name] = true
-	}
-	return allowed
-}
-
-// FilterTools keeps the configured order and matches names without
-// NamePrefix. A nil allowed set leaves configured unchanged.
-func FilterTools(configured []Tool, allowed map[string]bool) []Tool {
-	if allowed == nil {
-		return configured
-	}
-	filtered := make([]Tool, 0, len(configured))
-	for _, tool := range configured {
-		if allowed[strings.TrimPrefix(tool.Definition().Name, NamePrefix)] {
-			filtered = append(filtered, tool)
-		}
-	}
-	return filtered
 }

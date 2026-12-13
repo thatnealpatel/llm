@@ -1,5 +1,5 @@
 {{define "tool_yield"}}
-### `tool_yield`: Halt current turn
+### `tool_yield`
 
 If you're waiting for pending work and nothing else can proceed, yield in
 a call by itself. Don't poll or sleep. Before yielding or finishing, act

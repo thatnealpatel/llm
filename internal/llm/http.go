@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const maxRetries = 3

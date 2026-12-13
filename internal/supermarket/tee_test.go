@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestNewLoggerLocalOnlyNeedsNoRemoteService(t *testing.T) {

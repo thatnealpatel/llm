@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet"
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet"
+	"patel.codes/llm/internal/vet/module"
 )
 
 // Run finds untagged production fields that are
@@ -20,7 +20,7 @@ import (
 func Run(index *module.Index) []module.Finding {
 	fields := make(fieldSet)
 	for _, pkg := range index.Pkgs {
-		if vet.IsSelfPath(pkg.PkgPath) || pkg.PkgPath == "patel.codes/yah/cmd/yet" {
+		if vet.IsSelfPath(pkg.PkgPath) || pkg.PkgPath == "patel.codes/llm/cmd/yet" {
 			continue
 		}
 		if pkg.TypesInfo != nil {

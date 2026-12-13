@@ -20,10 +20,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 const (
@@ -101,7 +101,6 @@ type testTool struct {
 	Name           string
 	Description    string
 	Schema         tools.Parameters
-	Background     bool
 	Verb           string
 	Terminal       bool
 	Formatter      tools.Formatter
@@ -114,7 +113,6 @@ func (t *testTool) Definition() *tools.Definition {
 		Name:           t.Name,
 		Description:    t.Description,
 		Schema:         t.Schema,
-		Background:     t.Background,
 		Verb:           t.Verb,
 		Terminal:       t.Terminal,
 		Formatter:      t.Formatter,
@@ -1452,7 +1450,7 @@ func TestCodexTurnToolRestrictions(t *testing.T) {
 		{
 			name:    "Coordinate",
 			policy:  turnPolicyCoordinateDescendants,
-			allowed: []string{tools.MessageName},
+			allowed: []string{tools.TaskName},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1463,7 +1461,7 @@ func TestCodexTurnToolRestrictions(t *testing.T) {
 				params := testParams
 				params.Inference = testInference(&model, "sys")
 				params.HTTPClient = testClient(t, scriptHandler{complete: provider.respond})
-				params.Tools = []tools.Tool{&testTool{Name: tools.ReadName}, &testTool{Name: tools.MessageName}}
+				params.Tools = []tools.Tool{&testTool{Name: tools.ReadName}, &testTool{Name: tools.TaskName}}
 				a := mustNew(t, &params)
 				depositTestMessage(t, a, BusMessage{Role: llm.RoleUser, Content: "go"})
 				outcome := a.chat(t.Context(), chatParams{policy: test.policy})
@@ -1486,7 +1484,7 @@ func TestCodexTurnToolRestrictions(t *testing.T) {
 				for i, def := range req.Tools {
 					names[i] = def.Name
 				}
-				if got, want := names, []string{tools.ReadName, tools.MessageName}; !slices.Equal(got, want) {
+				if got, want := names, []string{tools.ReadName, tools.TaskName, yieldName}; !slices.Equal(got, want) {
 					t.Errorf("tool definitions = %v, want %v", got, want)
 				}
 			})
@@ -1893,18 +1891,22 @@ func TestRegisteredToolsReachInferenceAndInvocation(t *testing.T) {
 					configured []tools.Tool
 					calls      []llm.ToolCall
 				)
-				for i, name := range []string{tools.ReadName, tools.WriteName, tools.BashName} {
+				for _, name := range []string{tools.ReadName, tools.WriteName, tools.BashName} {
 					configured = append(configured, &testTool{
-						Name: name, Background: i == 2, Schema: tools.Parameters{},
+						Name: name, Schema: tools.Parameters{},
 						RunFunc: func(context.Context, jsontext.Value) tools.Result {
 							ran = append(ran, name)
 							return tools.Result{Output: "executed"}
 						},
 					})
+					input := jsontext.Value(`{}`)
+					if name == tools.BashName {
+						input = jsontext.Value(`{"command":"test"}`)
+					}
 					calls = append(calls, llm.ToolCall{
 						ID:    name,
 						Name:  name,
-						Input: jsontext.Value(`{}`),
+						Input: input,
 					})
 				}
 				provider := &fakeProvider{responses: []*llm.Response{

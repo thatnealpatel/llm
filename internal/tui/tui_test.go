@@ -29,14 +29,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestMain(m *testing.M) {
@@ -1287,9 +1287,9 @@ func TestSubmitMessageOwnsTransferredSubmission(t *testing.T) {
 	m := newOwnedTestModel(t, nil, nil, "", "", Params{})
 
 	next, cmd := m.Update(submitMsg{
-		text:  "transferred",
-		ack:   ack,
-		state: new(atomic.Uint32),
+		submission: submission{source: submitBrowser, text: "transferred"},
+		ack:        ack,
+		state:      new(atomic.Uint32),
 	})
 	got := next.(model)
 
@@ -1475,9 +1475,9 @@ func TestSubmitMessageRejectsClosedAdmission(t *testing.T) {
 	m.lifecycle = &s.lifecycle
 
 	next, cmd := m.Update(submitMsg{
-		text:  "too late",
-		ack:   ack,
-		state: new(atomic.Uint32),
+		submission: submission{source: submitBrowser, text: "too late"},
+		ack:        ack,
+		state:      new(atomic.Uint32),
 	})
 	got := next.(model)
 
@@ -1499,9 +1499,9 @@ func TestSessionWorkingTracksTurnLifecycle(t *testing.T) {
 	ack := make(chan SubmitKind, 1)
 
 	next, _ := m.Update(submitMsg{
-		text:  "work",
-		ack:   ack,
-		state: new(atomic.Uint32),
+		submission: submission{source: submitBrowser, text: "work"},
+		ack:        ack,
+		state:      new(atomic.Uint32),
 	})
 	m = next.(model)
 	if got, want := <-ack, SubmitAccepted; got != want {
@@ -1894,9 +1894,9 @@ func TestSubmitAcknowledgmentSurvivesShutdown(t *testing.T) {
 
 		ack := make(chan SubmitKind, 1)
 		s.program.Send(submitMsg{
-			text:  "/u",
-			ack:   ack,
-			state: new(atomic.Uint32),
+			submission: submission{source: submitBrowser, text: "/u"},
+			ack:        ack,
+			state:      new(atomic.Uint32),
 		})
 		s.program.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 		synctest.Wait()
@@ -4043,6 +4043,28 @@ func TestToolDoneResizesSummary(t *testing.T) {
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 24, Height: 24})
 	if got, want := ansi.Strip((*m.scrollback)[0]), live+"\n"; got != want {
 		t.Errorf("narrow header = %q, want %q", got, want)
+	}
+}
+
+func TestUnregisteredToolLabelInLiveViewAndScrollback(t *testing.T) {
+	m := newTestModel(t)
+	m.ready, m.width, m.height = true, 80, 24
+	ev := agent.ToolEvent{
+		Phase:        agent.ToolStart,
+		CallID:       "call",
+		Name:         "toolash",
+		Unregistered: true,
+	}
+	const label = `  unregistered tool: "toolash"`
+	m, _ = updateModel(m, ev)
+	if got, want := strings.Contains(ansi.Strip(m.View()), "\n"+label+"\n"), true; got != want {
+		t.Errorf("live view contains %q = %t, want %t", label, got, want)
+	}
+	ev.Phase, ev.Terminal.Outcome = agent.ToolDone, agent.OutcomeError
+	m, _ = updateModel(m, ev)
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	if got, want := ansi.Strip(strings.Join(*m.scrollback, "")), label+"\n"; got != want {
+		t.Errorf("resized scrollback = %q, want %q", got, want)
 	}
 }
 

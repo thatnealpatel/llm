@@ -19,7 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func writeSSE(w http.ResponseWriter, frames ...string) {

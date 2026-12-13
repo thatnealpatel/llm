@@ -12,8 +12,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func main() {

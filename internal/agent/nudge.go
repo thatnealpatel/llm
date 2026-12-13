@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 const (
@@ -121,7 +121,7 @@ func (a *Agent) evaluateNudge(ctx context.Context, name string, facts store.Nudg
 	evaluatorCtx, evaluatorCancel := context.WithTimeout(ctx, nudgeEvaluatorTimeout)
 	defer evaluatorCancel()
 
-	configured, err := a.models.Lookup(llm.CodexLuna.ModelID)
+	configured, err := a.models.Lookup(llm.CodexGPT56Luna.ModelID)
 	if err != nil {
 		return nil
 	}

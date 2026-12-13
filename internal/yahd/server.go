@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const UpgradeTimeout = 30 * time.Minute
@@ -57,6 +58,9 @@ func New(executor *Executor, runningVersion string) *Server {
 	}
 	s.HandleFunc("GET /status", s.status)
 	s.HandleFunc("POST /upgrade", s.upgrade)
+	if slices.Contains(executor.Config.Roles, "sandbox") {
+		s.HandleFunc("POST /session", s.session)
+	}
 	return s
 }
 

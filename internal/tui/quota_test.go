@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 
-	"patel.codes/yah/internal/proxy"
+	"patel.codes/llm/internal/proxy"
 )
 
 func quotaInt(value int) *int              { return &value }

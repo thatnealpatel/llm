@@ -197,7 +197,7 @@ func F[T, U any](x T, y U) int { return 0 }
 func Spread(xs ...int) {}
 `,
 	})
-	for _, path := range []string{"patel.codes/yah/internal/vet/fixture", "patel.codes/yah/cmd/yet"} {
+	for _, path := range []string{"patel.codes/llm/internal/vet/fixture", "patel.codes/llm/cmd/yet"} {
 		t.Run(path, func(t *testing.T) {
 			caller := callPackage(t, fset, path, map[string]*types.Package{"example.com/lib": lib.Types}, callSource{
 				name: path + "/caller.go",

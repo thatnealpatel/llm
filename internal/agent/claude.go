@@ -15,13 +15,13 @@ import (
 	"time"
 	"uuid"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/prompt"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/prompt"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 var (

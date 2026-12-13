@@ -11,7 +11,7 @@ import (
 	"go/token"
 	"go/types"
 
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet/module"
 )
 
 func Run(index *module.Index, calls *module.Calls) []module.Finding {

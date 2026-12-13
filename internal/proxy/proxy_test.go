@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -25,12 +24,12 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/ratelimit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/ratelimit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
@@ -3137,406 +3136,23 @@ func newCodexProxyHandler(t *testing.T, upstream http.Handler) *proxy {
 func codexAttemptForTest(p *proxy, ctx context.Context, body []byte) (*http.Response, func(), error) {
 	obs := p.journal.begin(time.Time{}, "", "", "codex", len(body))
 	idx := obs.beginAttempt(time.Time{})
-	return p.codexAttemptWithAuth(ctx, body, obs, idx, p.codexAuthForPeer("sandbox-1"), "sandbox-1", nil)
+	return p.codexAttemptWithAuth(ctx, body, obs, idx, p.codexAuthForPeer("sandbox-1"), nil)
 }
 
-func TestInferenceCodexPacingPerResolvedHostname(t *testing.T) {
+func TestInferenceCodexSustainedRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		starts := make(chan time.Time, 1)
 		p := newCodexProxyHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if got, want := r.Header.Get("ChatGPT-Account-ID"), "acct-123"; got != want {
-				t.Errorf("upstream account = %q, want %q", got, want)
-			}
-			starts <- time.Now()
-			w.WriteHeader(http.StatusOK)
+			writeCodexTestBody(t, w, http.StatusOK, "application/json", `{}`)
 		}))
-		request := func(addr, claimed string) *httptest.ResponseRecorder {
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.5","input":"hello"}`))
-			r.RemoteAddr = addr
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("X-Backend", "codex")
-			r.Header.Set("X-Hostname", claimed)
-			r.Header.Set("X-Peer", claimed)
-			r.Header.Set("X-Forwarded-For", claimed)
-			peer := "sandbox-1"
-			if strings.HasPrefix(addr, "100.64.0.3:") {
-				peer = "sandbox-2"
-			}
-			w := httptest.NewRecorder()
-			p.servePeer(w, r, peer)
-			return w
-		}
 		start := time.Now()
-		for i := range 91 {
-			addr := net.JoinHostPort(fmt.Sprintf("100.64.0.%d", 1+i%2), strconv.Itoa(1000+i))
-			w := request(addr, fmt.Sprintf("spoof-%d", i))
-			if got, want := w.Code, http.StatusOK; got != want {
-				t.Fatalf("attempt %d status = %d, want %d", i+1, got, want)
-			}
-			if got, want := (<-starts).Sub(start), time.Duration(0); got != want {
-				t.Errorf("attempt %d start = %v, want %v", i+1, got, want)
+		for i := range 100 {
+			w := serveCodexTestRequest(t, p, t.Context(), "hello")
+			if w.Code != http.StatusOK {
+				t.Fatalf("request %d: status = %d, want 200", i+1, w.Code)
 			}
 		}
-		done := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			done <- request("100.64.0.2:2000", "sandbox-2")
-		}()
-		synctest.Wait()
-		select {
-		case dispatched := <-starts:
-			t.Errorf("attempt 92 start = %v, want %v", dispatched.Sub(start), codexPaceInterval)
-		default:
-		}
-		w := request("100.64.0.3:2000", "sandbox-1")
-		if got, want := w.Code, http.StatusOK; got != want {
-			t.Fatalf("other hostname status = %d, want %d", got, want)
-		}
-		if got, want := (<-starts).Sub(start), time.Duration(0); got != want {
-			t.Errorf("other hostname start = %v, want %v", got, want)
-		}
-		w = <-done
-		if got, want := w.Code, http.StatusOK; got != want {
-			t.Fatalf("attempt 92 status = %d, want %d", got, want)
-		}
-		if got, want := (<-starts).Sub(start), codexPaceInterval; got != want {
-			t.Errorf("attempt 92 start = %v, want %v", got, want)
-		}
-	})
-}
-
-func TestInferenceCodexOfferRecordsWhilePreparationBlocked(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		for range 90 {
-			coordinator.demand.Record()
-		}
-
-		preparation := make(chan struct{})
-		offered := make(chan *codexPacingTicket, 1)
-		finished := make(chan struct{})
-		go func() {
-			ticket := coordinator.offer()
-			offered <- ticket
-			<-preparation
-			ticket.retire()
-			close(finished)
-		}()
-		head := <-offered
-		if got, want := head != nil, true; got != want {
-			t.Errorf("head ticket present = %v, want %v", got, want)
-		}
-
-		time.Sleep(codexDemandWindow)
-		later := coordinator.offer()
-		if got, want := later != nil, true; got != want {
-			t.Errorf("later offer paced = %v, want %v", got, want)
-		}
-		later.retire()
-		close(preparation)
-		<-finished
-	})
-}
-
-func TestCodexPacingRemovesCanceledNonHead(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		for range 90 {
-			coordinator.demand.Record()
-		}
-		head := coordinator.offer()
-		second := coordinator.offer()
-		third := coordinator.offer()
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() {
-			_, err := second.reserve(ctx, nil)
-			done <- err
-		}()
-		synctest.Wait()
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Errorf("reservation error = %v, want context.Canceled", err)
-		}
-		if got, want := coordinator.pending(), 2; got != want {
-			t.Errorf("paced intents = %d, want %d", got, want)
-		}
-		headPermit, err := head.reserve(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("head reservation error = %v, want nil", err)
-		}
-		headPermit.Complete()
-		head.retire()
-		thirdPermit, err := third.reserve(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("third reservation error = %v, want nil", err)
-		}
-		thirdPermit.Complete()
-		third.retire()
-	})
-}
-
-func TestInferenceCodexPacingBoundary(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		starts := make(chan time.Time, 94)
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			starts <- time.Now()
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		events := newAlertReporter(newGitHubAlertClient(p.client, "test-pat"), discardLogger(), 3)
-		p.codexAlerts = events
-		start := time.Now()
-
-		for i := range 94 {
-			resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{"input":"safe"}`))
-			if err != nil {
-				t.Fatalf("attempt %d error = %v, want nil", i+1, err)
-			}
-			resp.Body.Close()
-			release()
-			if got, want := p.codexPacingForPeer("sandbox-1").limiter.Backlogged(), false; i == 89 && got != want {
-				t.Errorf("limiter backlogged after event 90 = %v, want %v", got, want)
-			}
-			if got, want := p.codexPacingForPeer("sandbox-1").limiter.Backlogged(), true; i == 90 && got != want {
-				t.Errorf("limiter backlogged after event 91 = %v, want %v", got, want)
-			}
-		}
-
-		for i := range 94 {
-			got := (<-starts).Sub(start)
-			want := time.Duration(max(i-90, 0)) * codexPaceInterval
-			if got != want {
-				t.Errorf("attempt %d start = %v, want %v", i+1, got, want)
-			}
-		}
-		for range 3 {
-			event := <-events.queue
-			if got, want := event.slug, proxyCodexPacingSlug; got != want {
-				t.Errorf("telemetry slug = %q, want %q", got, want)
-			}
-			if got, want := event.delay, codexPaceInterval; got != want {
-				t.Errorf("telemetry delay = %v, want %v", got, want)
-			}
-			containsSensitive := strings.Contains(event.message, "safe") || strings.Contains(event.message, "test-codex-token")
-			if got, want := containsSensitive, false; got != want {
-				t.Errorf("telemetry contains request body or credential = %v, want %v", got, want)
-			}
-		}
-		select {
-		case extra := <-events.queue:
-			t.Errorf("telemetry event = %+v, want none", extra)
-		default:
-		}
-	})
-}
-
-func TestInferenceCodexPacingRetainsOwnershipUntilTransportEntry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		for range 90 {
-			coordinator.demand.Record()
-		}
-		head := coordinator.offer()
-		headPermit, err := head.reserve(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("reserve head error = %v, want nil", err)
-		}
-		second := coordinator.offer()
-		starts := make(chan time.Time, 2)
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			starts <- time.Now()
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		dispatch := func(ticket *codexPacingTicket, permit *ratelimit.Permit) error {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, codexUpstream, nil)
-			if err != nil {
-				return err
-			}
-			transport := &codexPacingTransport{
-				next:      p.client.Transport,
-				ownership: &codexPacingOwnership{ticket: ticket, permit: permit},
-			}
-			resp, err := transport.RoundTrip(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-			return err
-		}
-
-		start := time.Now()
-		done := make(chan error, 1)
-		go func() {
-			permit, err := second.reserve(t.Context(), nil)
-			if err == nil {
-				err = dispatch(second, permit)
-			}
-			done <- err
-		}()
-		time.Sleep(2 * time.Second)
-		select {
-		case got := <-starts:
-			t.Errorf("start before head transport entry = %v, want none", got)
-		default:
-		}
-		if err := dispatch(head, headPermit); err != nil {
-			t.Fatalf("dispatch head error = %v, want nil", err)
-		}
-		if got, want := (<-starts).Sub(start), 2*time.Second; got != want {
-			t.Errorf("head start = %v, want %v", got, want)
-		}
-		if got, want := (<-starts).Sub(start), 2*time.Second+codexPaceInterval; got != want {
-			t.Errorf("second start = %v, want %v", got, want)
-		}
-		if err := <-done; err != nil {
-			t.Errorf("second dispatch error = %v, want nil", err)
-		}
-	})
-}
-
-func TestInferenceCodexPacingDispatchesBeforeSlowResponseHeaders(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var attempts atomic.Int64
-		starts := make(chan time.Time, 2)
-		firstResponseReady := make(chan struct{})
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			starts <- time.Now()
-			if attempts.Add(1) == 1 {
-				<-firstResponseReady
-			}
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		for range 90 {
-			p.codexPacingForPeer("sandbox-1").demand.Record()
-		}
-
-		start := time.Now()
-		done := make(chan error, 2)
-		attempt := func() {
-			resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{}`))
-			if err == nil {
-				resp.Body.Close()
-				release()
-			}
-			done <- err
-		}
-		go attempt()
-		if got, want := (<-starts).Sub(start), time.Duration(0); got != want {
-			t.Errorf("first start = %v, want %v", got, want)
-		}
-		go func() {
-			time.Sleep(2 * time.Second)
-			close(firstResponseReady)
-		}()
-		go attempt()
-		if got, want := (<-starts).Sub(start), codexPaceInterval; got != want {
-			t.Errorf("second start = %v, want %v", got, want)
-		}
-		for range 2 {
-			if err := <-done; err != nil {
-				t.Errorf("attempt error = %v, want nil", err)
-			}
-		}
-		if got, want := time.Since(start), 2*time.Second; got != want {
-			t.Errorf("first response delay = %v, want %v", got, want)
-		}
-	})
-}
-
-func TestInferenceCodexPacingPreparesTokenBeforeDispatchPermit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		for range 90 {
-			coordinator.demand.Record()
-		}
-		head := coordinator.offer()
-		second := coordinator.offer()
-		starts := make(chan time.Time, 2)
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			starts <- time.Now()
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		dispatch := func(ticket *codexPacingTicket) error {
-			permit, err := ticket.reserve(t.Context(), nil)
-			if err != nil {
-				return err
-			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, codexUpstream, nil)
-			if err != nil {
-				return err
-			}
-			transport := &codexPacingTransport{
-				next:      p.client.Transport,
-				ownership: &codexPacingOwnership{ticket: ticket, permit: permit},
-			}
-			resp, err := transport.RoundTrip(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-			return err
-		}
-
-		start := time.Now()
-		done := make(chan error, 2)
-		go func() {
-			time.Sleep(2 * time.Second)
-			done <- dispatch(head)
-		}()
-		go func() {
-			done <- dispatch(second)
-		}()
-
-		for i, want := range []time.Duration{2 * time.Second, 2*time.Second + codexPaceInterval} {
-			if got := (<-starts).Sub(start); got != want {
-				t.Errorf("attempt %d start = %v, want %v", i+1, got, want)
-			}
-		}
-		for range 2 {
-			if err := <-done; err != nil {
-				t.Errorf("attempt error = %v, want nil", err)
-			}
-		}
-	})
-}
-
-func TestInferenceCodexThresholdDecisionTracksOwnRecord(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		decisions := make(chan *codexPacingTicket, 91)
-		for range 91 {
-			go func() {
-				decisions <- coordinator.offer()
-			}()
-		}
-		synctest.Wait()
-
-		paced := 0
-		for range 91 {
-			ticket := <-decisions
-			if ticket != nil {
-				paced++
-				ticket.retire()
-			}
-		}
-		if got, want := paced, 1; got != want {
-			t.Errorf("paced decisions = %d, want %d", got, want)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("requests delayed by %v, want no delay", elapsed)
 		}
 	})
 }
@@ -3575,120 +3191,6 @@ func TestInferenceCodexBurstUnpaced(t *testing.T) {
 	})
 }
 
-func TestInferenceCodexPacingDoesNotDelayOpenRouter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		started := make(chan time.Time, 1)
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			started <- time.Now()
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"choices":[]}`))
-		}))
-		p := newORProxy(t, up, "test-openrouter-key")
-		permit, err := p.codexPacingForPeer("sandbox-1").limiter.Reserve(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("reserve Codex limiter error = %v, want nil", err)
-		}
-		defer permit.Complete()
-		start := time.Now()
-
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[]}`))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(security.HeaderBackend, string(llm.OpenRouter))
-		w := httptest.NewRecorder()
-		p.servePeer(w, r, "sandbox-1")
-
-		if got, want := w.Code, http.StatusOK; got != want {
-			t.Errorf("status = %d, want %d", got, want)
-		}
-		if got, want := (<-started).Sub(start), time.Duration(0); got != want {
-			t.Errorf("start delay = %v, want %v", got, want)
-		}
-	})
-}
-
-func TestInferenceCodexCanceledReservationDoesNotDispatch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var hits atomic.Int64
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		events := newAlertReporter(newGitHubAlertClient(p.client, "test-pat"), discardLogger(), 1)
-		p.codexAlerts = events
-		for range 91 {
-			resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{}`))
-			if err != nil {
-				t.Fatalf("prime attempt error = %v, want nil", err)
-			}
-			resp.Body.Close()
-			release()
-		}
-
-		ctx, cancel := context.WithCancel(t.Context())
-		errCh := make(chan error, 1)
-		go func() {
-			_, _, err := codexAttemptForTest(p, ctx, []byte(`{}`))
-			errCh <- err
-		}()
-		synctest.Wait()
-		event := <-events.queue
-		if got, want := event.delay, codexPaceInterval; got != want {
-			t.Errorf("assigned delay = %v, want %v", got, want)
-		}
-		cancel()
-		if err := <-errCh; !errors.Is(err, context.Canceled) {
-			t.Errorf("attempt error = %v, want context.Canceled", err)
-		}
-		if got, want := hits.Load(), int64(91); got != want {
-			t.Errorf("upstream hits = %d, want %d", got, want)
-		}
-	})
-}
-
-func TestInferenceCodexCanceledReadyAdmissionDoesNotDispatch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var hits atomic.Int64
-		coordinator := newCodexPacingCoordinator(
-			ratelimit.NewWindowCounter(codexDemandWindow),
-			ratelimit.New(codexPaceInterval),
-		)
-		for range 90 {
-			coordinator.demand.Record()
-		}
-		ticket := coordinator.offer()
-		permit, err := ticket.reserve(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("reserve error = %v, want nil", err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexUpstream, nil)
-		if err != nil {
-			t.Fatalf("new request error = %v, want nil", err)
-		}
-		cancel()
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		transport := &codexPacingTransport{
-			next:      p.client.Transport,
-			ownership: &codexPacingOwnership{ticket: ticket, permit: permit},
-		}
-
-		if _, err := transport.RoundTrip(req); !errors.Is(err, context.Canceled) {
-			t.Errorf("RoundTrip error = %v, want context.Canceled", err)
-		}
-		if got, want := hits.Load(), int64(0); got != want {
-			t.Errorf("upstream hits = %d, want %d", got, want)
-		}
-		if got, want := coordinator.pending(), 0; got != want {
-			t.Errorf("paced intents = %d, want %d", got, want)
-		}
-	})
-}
-
 func TestInferenceCodexCanceledReadySemaphoreDoesNotDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var hits atomic.Int64
@@ -3704,12 +3206,7 @@ func TestInferenceCodexCanceledReadySemaphoreDoesNotDispatch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			outReq, transport, err := p.prepareCodexRequestWithAuth(ctx, []byte(`{}`), p.codexAuthForPeer(""), nil)
-			if err != nil {
-				done <- err
-				return
-			}
-			_, _, err = p.codexDispatchRequest(ctx, outReq, transport, nil, nil, nil, 0)
+			_, _, err := codexAttemptForTest(p, ctx, []byte(`{}`))
 			done <- err
 		}()
 		synctest.Wait()
@@ -3721,97 +3218,6 @@ func TestInferenceCodexCanceledReadySemaphoreDoesNotDispatch(t *testing.T) {
 		p.inference <- struct{}{}
 		if got, want := hits.Load(), int64(0); got != want {
 			t.Errorf("upstream hits = %d, want %d", got, want)
-		}
-		for range maxConcurrentInference {
-			<-p.inference
-		}
-	})
-}
-
-func TestInferenceCodexBacklogSurvivesDemandDecay(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		starts := make(chan time.Time, 2)
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			starts <- time.Now()
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		for range 90 {
-			p.codexPacingForPeer("sandbox-1").demand.Record()
-		}
-		resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{}`))
-		if err != nil {
-			t.Fatalf("prime attempt error = %v, want nil", err)
-		}
-		resp.Body.Close()
-		release()
-		<-starts
-		for range maxConcurrentInference {
-			p.inference <- struct{}{}
-		}
-
-		done := make(chan error, 2)
-		attempt := func() {
-			resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{}`))
-			if err == nil {
-				resp.Body.Close()
-				release()
-			}
-			done <- err
-		}
-		go attempt()
-		time.Sleep(codexDemandWindow)
-		go attempt()
-		synctest.Wait()
-		<-p.inference
-		first := <-starts
-		second := <-starts
-		for range 2 {
-			if err := <-done; err != nil {
-				t.Errorf("attempt error = %v, want nil", err)
-			}
-		}
-		for range maxConcurrentInference - 1 {
-			<-p.inference
-		}
-		if got, want := second.Sub(first), codexPaceInterval; got != want {
-			t.Errorf("start spacing = %v, want %v", got, want)
-		}
-	})
-}
-
-func TestInferenceCodexPacesBeforeSemaphore(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		}))
-		p := newCodexProxy(t, up)
-		for range 91 {
-			resp, release, err := codexAttemptForTest(p, t.Context(), []byte(`{}`))
-			if err != nil {
-				t.Fatalf("prime attempt error = %v, want nil", err)
-			}
-			resp.Body.Close()
-			release()
-		}
-		for range maxConcurrentInference {
-			p.inference <- struct{}{}
-		}
-		events := newAlertReporter(newGitHubAlertClient(p.client, "test-pat"), discardLogger(), 1)
-		p.codexAlerts = events
-		ctx, cancel := context.WithCancel(t.Context())
-		errCh := make(chan error, 1)
-		go func() {
-			_, _, err := codexAttemptForTest(p, ctx, []byte(`{}`))
-			errCh <- err
-		}()
-		synctest.Wait()
-		if got, want := (<-events.queue).delay, codexPaceInterval; got != want {
-			t.Errorf("delay before semaphore release = %v, want %v", got, want)
-		}
-		cancel()
-		if err := <-errCh; !errors.Is(err, context.Canceled) {
-			t.Errorf("attempt error = %v, want context.Canceled", err)
 		}
 		for range maxConcurrentInference {
 			<-p.inference
@@ -4674,7 +4080,6 @@ func TestInferenceCodexRelaysResponse(t *testing.T) {
 func TestInferenceCodex401Refresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int64
-		starts := make(chan time.Time, 2)
 		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if got, want := r.Header.Get(codex.SessionIDHeader), "conversation"; got != want {
 				t.Errorf("session-id = %q, want %q", got, want)
@@ -4682,7 +4087,6 @@ func TestInferenceCodex401Refresh(t *testing.T) {
 			if got, want := r.Header.Get("X-Unapproved"), ""; got != want {
 				t.Errorf("unapproved header = %q, want %q", got, want)
 			}
-			starts <- time.Now()
 			if attempts.Add(1) == 1 {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -4735,13 +4139,6 @@ func TestInferenceCodex401Refresh(t *testing.T) {
 		})
 		p.inference = make(chan struct{}, 1)
 		p.orKey = "test-key"
-		events := newAlertReporter(newGitHubAlertClient(p.client, "test-pat"), discardLogger(), 1)
-		p.codexAlerts = events
-		for range 90 {
-			p.codexPacingForPeer("sandbox-1").demand.Record()
-		}
-
-		start := time.Now()
 		codexDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			body := `{"model":"gpt-5.5","input":"retry"}`
@@ -4774,15 +4171,6 @@ func TestInferenceCodex401Refresh(t *testing.T) {
 		}
 		if got, want := attempts.Load(), int64(2); got != want {
 			t.Errorf("upstream attempts = %d, want %d", got, want)
-		}
-		if got, want := (<-starts).Sub(start), time.Duration(0); got != want {
-			t.Errorf("first start = %v, want %v", got, want)
-		}
-		if got, want := (<-starts).Sub(start), codexPaceInterval; got != want {
-			t.Errorf("retry start = %v, want %v", got, want)
-		}
-		if got, want := (<-events.queue).delay, codexPaceInterval; got != want {
-			t.Errorf("retry assigned delay = %v, want %v", got, want)
 		}
 	})
 }
@@ -4930,6 +4318,7 @@ func TestInferenceCodexUpstreamErrorPreservesBody(t *testing.T) {
 		wantBody := `{"error":"rate limited","retry_after":30}`
 		up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "30")
 			w.WriteHeader(http.StatusTooManyRequests)
 			w.Write([]byte(wantBody))
 		}))
@@ -4944,6 +4333,9 @@ func TestInferenceCodexUpstreamErrorPreservesBody(t *testing.T) {
 
 		if got, want := w.Code, http.StatusTooManyRequests; got != want {
 			t.Fatalf("status = %d, want %d", got, want)
+		}
+		if got := w.Header().Get("Retry-After"); got != "30" {
+			t.Errorf("Retry-After = %q, want 30", got)
 		}
 		if got := w.Body.String(); got != wantBody {
 			t.Errorf("body = %q, want %q", got, wantBody)
@@ -5348,6 +4740,13 @@ func TestProxySessionListenerRoutes(t *testing.T) {
 		mux                http.Handler
 		want               int
 	}{
+		{"DirectoryRedirect", http.MethodGet, "/cc", server.TrustedMux, http.StatusTemporaryRedirect},
+		{"TrustedDirectory", http.MethodGet, "/cc/", server.TrustedMux, http.StatusOK},
+		{"UntrustedDirectory", http.MethodGet, "/cc/", untrusted, http.StatusMethodNotAllowed},
+		{"TrustedSessions", http.MethodGet, "/cc/sessions", server.TrustedMux, http.StatusOK},
+		{"UntrustedSessions", http.MethodGet, "/cc/sessions", untrusted, http.StatusMethodNotAllowed},
+		{"UntrustedHosts", http.MethodGet, "/cc/hosts", untrusted, http.StatusMethodNotAllowed},
+		{"UntrustedLaunch", http.MethodPost, "/cc/session", untrusted, http.StatusNotFound},
 		{"TrustedDiscovery", http.MethodGet, "/yetwork/peers", server.TrustedMux, http.StatusOK},
 		{"UntrustedDiscovery", http.MethodGet, "/yetwork/peers", untrusted, http.StatusMethodNotAllowed},
 		{"TrustedRegistration", http.MethodPost, "/yetwork/peers", server.TrustedMux, http.StatusMethodNotAllowed},
@@ -5443,12 +4842,6 @@ func TestProxyUntrustedPeerIdentity(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (c *codexPacingCoordinator) pending() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.queue)
 }
 
 func TestInferenceORPreStreamFailureRetried(t *testing.T) {

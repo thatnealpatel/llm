@@ -12,8 +12,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (

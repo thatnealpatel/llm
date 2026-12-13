@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,20 +25,20 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/chat"
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/ratelimit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/tui"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/chat"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/ratelimit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/tui"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfs"
 	"tailscale.com/client/local"
 )
 
@@ -47,12 +48,39 @@ var errManagedLaunchDirectory = errors.New("cannot launch a main session from th
 // must exit the process without returning. Only an interactive Ctrl-C invokes
 // it, after terminal teardown and after agent cancellation is requested.
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, emergencyExit func()) error {
-	if len(args) == 1 && args[0] == "help" {
-		return writeHelp(stdout)
+	if len(args) > 0 && args[0] == "help" {
+		if len(args) == 1 {
+			return writeHelp(stdout)
+		}
+		return commandHelp(stdout, strings.Join(args[1:], " "), false)
 	}
-	if len(args) == 2 && args[0] == "help" && args[1] == "fs" ||
-		len(args) >= 2 && args[0] == "fs" && args[len(args)-1] == "--help" {
-		_, err := io.WriteString(stdout, filesHelp())
+	if len(args) > 1 && !strings.HasPrefix(args[0], "-") && helpFlag(args[1]) {
+		return commandHelp(stderr, args[0], true)
+	}
+	if len(args) >= 2 && (args[0] == "fs" || args[0] == "logs") {
+		for _, arg := range args[2:] {
+			if arg == "--" {
+				break
+			}
+			if helpFlag(arg) {
+				return commandHelp(stderr, args[0]+" "+args[1], true)
+			}
+			if args[0] == "logs" && args[1] == "query" {
+				break
+			}
+		}
+		if args[0] == "fs" && args[1] == "log" {
+			return execHistoryLog(args[2:])
+		}
+	}
+	if len(args) > 0 && args[0] == "logs" {
+		err := runLogs(ctx, args[1:], stdout)
+		if err == flag.ErrHelp {
+			return commandHelp(stderr, "logs query", true)
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		return err
 	}
 	if len(args) == 1 && args[0] == "version" {
@@ -93,7 +121,10 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	}
 	options, err := parseOptions(args)
 	if err == flag.ErrHelp {
-		return writeHelp(stdout)
+		if e := writeHelp(stderr); e != nil {
+			return e
+		}
+		return err
 	}
 	if err != nil {
 		return err
@@ -114,6 +145,30 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 
 func managedJJRoot() string {
 	return filepath.Join(security.Root, "jj")
+}
+
+func execHistoryLog(args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	repo, err := yfs.HistoryStore(home, cwd)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("jj", append([]string{"--ignore-working-copy", "log"}, args...)...)
+	if cmd.Err != nil {
+		return cmd.Err
+	}
+	cmd.Dir = repo
+	if err := os.Chdir(repo); err != nil {
+		return err
+	}
+	return syscall.Exec(cmd.Path, cmd.Args, cmd.Environ())
 }
 
 var errCleanArguments = errors.New("clean accepts no flags or operands")
@@ -189,75 +244,6 @@ func optionFlags(options *Options) *flag.FlagSet {
 	flags.StringVar(&options.Effort, "effort", "", "default reasoning effort for fresh sessions (none, minimal, low, medium, high, xhigh, max; unset uses model default)")
 	flags.Usage = func() {}
 	return flags
-}
-
-func writeHelp(out io.Writer) error {
-	var help bytes.Buffer
-	help.WriteString("Usage:\n  yah [flags]\n  yah help\n  yah help fs\n\nNonterminal stdin selects headless execution; stdin is one prompt read through EOF.\n\nFlags:\n")
-	flags := optionFlags(new(Options))
-	flags.SetOutput(&help)
-	flags.PrintDefaults()
-	help.WriteString(`
-Interactive exit:
-  Ctrl-C requests cancellation and exits after Bubble Tea's terminal teardown,
-  without waiting for operations, agents, shell cleanup, or deregistration.
-  Unfinished commands may need manual cleanup.
-  /exit stops admission, requests cancellation, and waits for session
-  operations and tracked agent work. It reports an error if agent draining
-  exceeds 50s; registration and log teardown are separate. Draining does not
-  report individual shell cleanup errors or verify every descendant has exited.
-
-Editing:
-  yah edit  Edit the current project's standing policy with $EDITOR.
-  Edit ~/.config/yah/system.md directly for global policy. YFS shares it,
-  custom profiles in ~/.config/yah/sys/*.md, and three files in ~/.claude:
-  CLAUDE.md, settings.json, and statusline-command.sh. Use regular files;
-  YFS removes symlinks at these paths.
-
-`)
-	help.WriteString(filesHelp())
-	help.WriteString(systemPromptHelp)
-	_, err := help.WriteTo(out)
-	return err
-}
-
-func filesHelp() string {
-	var help strings.Builder
-	help.WriteString(`Files:
-  yah fs init  Enroll this sandbox home for replication after yahd's next
-               start. Each lowercase one-letter home directory except s must
-               be absent or empty. Creates ~/s for local scratch.
-  yah fs workspace
-               From a Gerrit-managed published root or subdirectory, create a
-               private jj workspace at its fresh default-branch tip and print
-               only the workspace directory.
-  yah fs propose
-               Fetch the supermarket Gerrit default branch and propose changes
-               for Human review. Git uses committed HEAD. jj includes saved
-               edits in @ if described, otherwise it proposes @-. Each
-               proposed commit needs a Change-Id.
-               Stamps Claude-Session when CLAUDECODE=1, otherwise Yah-Session.
-               No marker is posted if the selected session ID is unset.
-`)
-	if os.Getenv("CLAUDECODE") == "1" || os.Getenv("YAH_SESSION") != "" {
-		help.WriteString(`  yah fs checkout <num>
-               From the matching mapped project, open a default-branch change
-               in a private jj workspace and print its path. Edit there and
-               run yah fs propose to amend the patch set without rebasing.
-`)
-	} else {
-		help.WriteString(`  yah fs checkout <num>
-               Bring a Gerrit change into the current checkout (trusted host).
-  yah fs untrack <path>
-               Remove an exact YFS mapping (trusted port only). Sandboxes delete
-               its projection, store, and workspaces unless the new map is empty.
-`)
-	}
-	help.WriteString(`  yah fs track <name>
-               Enroll the current directory and print its Gerrit project link.
-  yah clean    Forget and remove workspaces marked for cleanup.
-`)
-	return help.String()
 }
 
 const systemPromptHelp = `
@@ -699,6 +685,10 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	reportClient := debug.NewReportingHTTPClient()
 	deposit := corpusDeposit(sessionStore.Root(), reportClient, params.Services.retrievalURL+"/debug", params.SessionID)
 	ignoredProviders := llm.ParseIgnoredProviders(os.Getenv("YAH_IGNORED_PROVIDERS"))
+	fastMode, fastRecursive, err := agent.ParseFastMode(os.Getenv("YAH_FAST_MODE"))
+	if err != nil {
+		return nil, err
+	}
 	turnTimeout, err := agent.ParseMainAgentTimeout(os.Getenv("YAH_MAIN_AGENT_TIMEOUT"))
 	if err != nil {
 		return nil, err
@@ -753,11 +743,18 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	if err != nil {
 		return nil, err
 	}
+	if fastMode != llm.Standard && !baseline.Inference.Model.SupportsSpeedMode(fastMode) {
+		return nil, fmt.Errorf("%w: %s", agent.ErrFastUnavailable, baseline.Inference.Model.ModelID)
+	}
 	if fresh {
 		conv, err = sessionStore.CreateMain(params.SessionID, baseline)
 		if err != nil {
 			return nil, fmt.Errorf("create session baseline: %w", err)
 		}
+	}
+	if fastMode != llm.Standard {
+		baseline.ForkSpeed = fastMode
+		baseline.ForkSpeedRecursive = fastRecursive
 	}
 	var (
 		initialRecords []store.Record
@@ -817,7 +814,7 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	p.Events = events
 	p.InitialStatus = initialStatus
 	p.Feedback = feedbackFunc(reportClient, params.Services.retrievalURL+"/feedback", params.SessionID, deposit)
-	displays := displayRegistry(toolSet)
+	displays := a.ToolDisplays()
 	p.Tools = displays
 	estimateTokens := cortex.EstimateTokens
 	p.PromptBreakdown = policy.tokenBreakdown(*promptParts, estimateTokens)
@@ -1069,52 +1066,40 @@ func corpusDeposit(root string, client *http.Client, debugDepositURL, sessionID 
 }
 
 func buildTools(sessionID string, d *buildToolsDeps) []tools.Tool {
-	lim := ratelimit.New(time.Second)
+	if os.Getenv("YAH_NO_TOOLS") == "1" {
+		return nil
+	}
+	bash := tools.BashTool()
+	bash.PrepareLakeBuild = func(ctx context.Context, dir string) error {
+		return yfs.PrepareWorkspaceLake(ctx, security.HomeDir, dir)
+	}
+	if os.Getenv("YAH_BASH_ONLY") == "1" {
+		return []tools.Tool{bash, tools.TaskTool()}
+	}
 
+	lim := ratelimit.New(time.Second)
 	proxyClient := &http.Client{}
 	proxyURL, err := url.Parse(d.services.proxyURL)
 	if err != nil {
 		panic(err)
 	}
 
-	bash := tools.BashTool()
-	bash.PrepareLakeBuild = func(ctx context.Context, dir string) error {
-		return yfs.PrepareWorkspaceLake(ctx, security.HomeDir, dir)
-	}
 	base := append(
 		tools.FileTools(),
 		bash,
 		tools.FetchTool(sessionID, lim, tools.NewFetchHTTPClient()),
 		tools.ArxivTool(sessionID, ratelimit.New(time.Second), tools.NewArxivHTTPClient(), 100<<20),
-		tools.YtopTool(),
+		tools.SearchTool(proxyClient, proxyURL.JoinPath("search").String()),
+		tools.OpenAlexTool(proxyClient, proxyURL.JoinPath("openalex").String()),
+		agent.ThinkTool(sessionID, d.services.proxyURL, d.models, d.llmCatalog, proxyClient, d.ignoredProviders),
 	)
-	base = append(base, tools.SearchTool(proxyClient, proxyURL.JoinPath("search").String()), tools.OpenAlexTool(proxyClient, proxyURL.JoinPath("openalex").String()))
-	think := agent.ThinkTool(sessionID, d.services.proxyURL, d.models, d.llmCatalog, proxyClient, d.ignoredProviders)
-	base = append(base, think)
-	allowed := tools.ParseToolNames(os.Getenv("YAH_TOOLS"))
-	base = tools.FilterTools(base, allowed)
 	sub := agent.SubagentTool(&agent.SubagentConfig{
 		Curator:    d.curator,
 		HostPolicy: d.standingPolicy.workerHost,
 		ChildTools: base,
 		Store:      d.sessionStore,
 	})
-	slog.Debug("buildTools: appending subagent tool", "name", sub.Definition().Name)
-	out := append(base, tools.FilterTools([]tools.Tool{sub, tools.MessageTool(), tools.TaskTool()}, allowed)...)
-	slog.Debug("buildTools: returning tool set", "count", len(out))
-	return out
-}
-
-func displayRegistry(ts []tools.Tool) map[string]tools.Display {
-	m := make(map[string]tools.Display, len(ts))
-	for _, t := range ts {
-		def := t.Definition()
-		m[def.Name] = tools.Display{
-			Verb:      def.Verb,
-			Formatter: def.Formatter,
-		}
-	}
-	return m
+	return append(base, sub, tools.TaskTool())
 }
 
 func decodeHistory(replay *store.Replay) ([]llm.Message, error) {

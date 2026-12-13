@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 // HistoryEntry is one line of `~/.yah/history.jsonl`.

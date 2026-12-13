@@ -34,6 +34,9 @@ func TestBugCommandUsesPrivateOperationWhileBusy(t *testing.T) {
 		if !strings.Contains(m.View(), "◐") {
 			t.Fatal("pending report indicator not visible")
 		}
+		if got := m.lifecycle.live.Load().BugPending; !got {
+			t.Errorf("published BugPending = %t, want true", got)
+		}
 		advanced, tick := updateModel(m, m.bugSpin.Tick())
 		if tick == nil || !strings.Contains(advanced.View(), "◓") {
 			t.Fatal("report indicator did not advance")
@@ -45,6 +48,9 @@ func TestBugCommandUsesPrivateOperationWhileBusy(t *testing.T) {
 		}
 		if strings.ContainsAny(m.View(), "◐◓◑◒") {
 			t.Fatal("report indicator still visible after completion")
+		}
+		if got := m.lifecycle.live.Load().BugPending; got {
+			t.Errorf("published BugPending after result = %t, want false", got)
 		}
 		if got := len(m.queuedMessages); got != 0 {
 			t.Errorf("foreground queued messages = %d, want 0", got)

@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const (

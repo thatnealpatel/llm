@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestCLPatch(t *testing.T) {
@@ -449,7 +449,7 @@ func TestParseInterspersedDelimiterAndValues(t *testing.T) {
 }
 
 func TestCLAbandon(t *testing.T) {
-	for _, message := range []string{"", "superseded by CL 1612"} {
+	for _, message := range []string{"", "superseded by CL 1612", "--help"} {
 		args := []string{"gerrit", "abandon", "1610"}
 		want := map[string]string{}
 		if message != "" {
@@ -467,7 +467,14 @@ func TestCLAbandon(t *testing.T) {
 				t.Errorf("body = %v, %v; want %v", got, err, want)
 			}
 		}))
-		if err := Run(t.Context(), &Env{Tailscale: &koaStatus{}, Client: server.Client()}, args); err != nil {
+		err := Run(t.Context(), &Env{Tailscale: &koaStatus{}, Client: server.Client(), Stderr: io.Discard}, args)
+		if message == "--help" {
+			if err != flag.ErrHelp || calls != 0 {
+				t.Fatalf("--help: error = %v, requests = %d; want flag.ErrHelp and no requests", err, calls)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if calls != 1 {

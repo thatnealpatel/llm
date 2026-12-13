@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/akutz/memconn"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const sessionTestUUID = "550e8400-e29b-41d4-a716-446655440000"
@@ -383,21 +383,21 @@ func TestSessionMuxRoutes(t *testing.T) {
 			method:    http.MethodPost,
 			path:      "/yah/chat",
 			want:      http.StatusMethodNotAllowed,
-			wantAllow: "GET",
+			wantAllow: "GET, HEAD",
 		},
 		{
-			name:      "ChatHeadRejected",
-			method:    http.MethodHead,
-			path:      "/yah/chat",
-			want:      http.StatusMethodNotAllowed,
-			wantAllow: "GET",
+			name:          "ChatHead",
+			method:        http.MethodHead,
+			path:          "/yah/chat",
+			want:          http.StatusNoContent,
+			wantChatCalls: 1,
 		},
 		{
 			name:      "ChatPutRejected",
 			method:    http.MethodPut,
 			path:      "/yah/chat",
 			want:      http.StatusMethodNotAllowed,
-			wantAllow: "GET",
+			wantAllow: "GET, HEAD",
 		},
 		{
 			name:      "WrongVersionMethod",

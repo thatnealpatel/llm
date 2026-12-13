@@ -3,7 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -18,6 +20,71 @@ func TestFeedbackSlashAvailabilityAndBusyAdmission(t *testing.T) {
 	if got, want := next.overlay, overlayFeedback; got != want {
 		t.Errorf("busy feedback overlay = %v, want %v", got, want)
 	}
+}
+
+func TestFeedbackDraftSurvivesWatcherChat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var submitted []string
+		s := newSession(nil, "session", "", Params{
+			Headless: true,
+			Prefill:  "/feedback",
+			Feedback: func(_ context.Context, text string) (string, error) {
+				submitted = append(submitted, text)
+				return "", nil
+			},
+		}, tea.WithoutSignalHandler())
+		run := make(chan error, 1)
+		go func() {
+			_, err := s.Run(t.Context())
+			run <- err
+		}()
+		defer func() {
+			s.Terminate()
+			if err := <-run; err != nil {
+				t.Errorf("session run error = %v, want nil", err)
+			}
+		}()
+		synctest.Wait()
+		s.program.Send(tea.KeyMsg{Type: tea.KeyEnter})
+		s.program.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("unsent draft")})
+		synctest.Wait()
+		if got, want := s.Live().Overlay, "feedback"; got != want {
+			t.Fatalf("open overlay = %q, want %q", got, want)
+		}
+
+		const announcement = "MAINTAINER left comments for you to address on CL 1"
+		if got, want := s.Submit(t.Context(), announcement), SubmitModalBusy; got != want {
+			t.Errorf("announcement admission = %v, want %v", got, want)
+		}
+		synctest.Wait()
+		if len(submitted) != 0 {
+			t.Errorf("feedback submitted before Enter = %q, want none", submitted)
+		}
+		if got, want := s.Live().Overlay, "feedback"; got != want {
+			t.Fatalf("overlay after announcement = %q, want %q", got, want)
+		}
+
+		s.program.Send(tea.KeyMsg{Type: tea.KeyEnter})
+		synctest.Wait()
+		const want = "This feedback was produced by a human.\nunsent draft"
+		if len(submitted) != 1 || submitted[0] != want {
+			t.Errorf("feedback submitted after Enter = %q, want [%q]", submitted, want)
+		}
+
+		if got, want := s.SubmitFeedback(t.Context(), "late feedback"), SubmitModalBusy; got != want {
+			t.Errorf("closed form feedback admission = %v, want %v", got, want)
+		}
+		if got, want := s.Submit(t.Context(), "/feedback"), SubmitCommand; got != want {
+			t.Fatalf("reopen feedback = %v, want %v", got, want)
+		}
+		if got, want := s.SubmitFeedback(t.Context(), "browser feedback"), SubmitCommand; got != want {
+			t.Errorf("browser feedback admission = %v, want %v", got, want)
+		}
+		synctest.Wait()
+		if got, want := submitted, []string{want, "This feedback was produced by a human.\nbrowser feedback"}; !slices.Equal(got, want) {
+			t.Errorf("feedback submissions = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestFeedbackSubmitTrimsAndReportsStatus(t *testing.T) {

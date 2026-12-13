@@ -27,6 +27,10 @@ conditionally, or ask the USER for information you can
 retrieve yourself. Ground recommendations in what you
 find, not what you assume the implementation does.
 Do not repeat checks without a reason.
+When giving commands, distinguish what the USER's
+checkout provides from what exists only in your
+workspace. Include the steps needed to build missing
+tools or create example inputs.
 
 **Establish the need before adding machinery.** Treat
 a proposed solution as a hypothesis about how to meet

@@ -9,26 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yfs"
 )
-
-func policyPath(home, project string) (string, yfs.ProjectLocation, error) {
-	absolute, err := filepath.Abs(project)
-	if err != nil {
-		return "", yfs.ProjectLocation{}, err
-	}
-	cwd, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "", yfs.ProjectLocation{}, fmt.Errorf("resolve policy project: %w", err)
-	}
-	root, err := policyProjectRoot(cwd)
-	if err != nil {
-		return "", yfs.ProjectLocation{}, err
-	}
-	return yfs.PolicyPath(home, cwd, root)
-}
 
 type standingPolicy struct {
 	fragments  []cortex.NamedFragment
@@ -37,7 +21,7 @@ type standingPolicy struct {
 }
 
 func loadStandingPolicy(home, project, appendText string, headless bool) (standingPolicy, error) {
-	path, location, err := policyPath(home, project)
+	path, location, err := yfs.PolicyPath(home, project)
 	if err != nil {
 		return standingPolicy{}, err
 	}
@@ -117,26 +101,11 @@ func Edit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	path, _, err := policyPath(home, cwd)
+	path, _, err := yfs.PolicyPath(home, cwd)
 	if err != nil {
 		return err
 	}
 	return editPolicy(ctx, path, os.Getenv("EDITOR"), (*exec.Cmd).Run)
-}
-
-func policyProjectRoot(root string) (string, error) {
-	for dir := root; ; dir = filepath.Dir(dir) {
-		for _, marker := range []string{".jj", ".git"} {
-			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
-				return dir, nil
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", err
-			}
-		}
-		if filepath.Dir(dir) == dir {
-			return root, nil
-		}
-	}
 }
 
 func editPolicy(ctx context.Context, path, editor string, run func(*exec.Cmd) error) error {

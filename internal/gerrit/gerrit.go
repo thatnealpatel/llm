@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 var (
@@ -235,7 +235,7 @@ func (c *Client) SetLinearPolicy(ctx context.Context, project string) error {
 	if err != nil {
 		return fmt.Errorf("%w: build project access path: %w", ErrOperation, err)
 	}
-	policy := map[string]any{"submit_type": "REBASE_IF_NECESSARY", "use_content_merge": "TRUE", "reject_implicit_merges": "TRUE", "require_change_id": "TRUE", "create_new_change_for_all_not_in_target": "TRUE"}
+	policy := map[string]any{"submit_type": "REBASE_IF_NECESSARY", "reject_implicit_merges": "TRUE", "require_change_id": "TRUE", "create_new_change_for_all_not_in_target": "TRUE"}
 	if err := c.put(ctx, configPath, policy); err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ func (c *Client) SetLinearPolicy(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
-	if config["submit_type"] != "REBASE_IF_NECESSARY" || !configBool(config["use_content_merge"]) || !configBool(config["reject_implicit_merges"]) || !configBool(config["require_change_id"]) || !configBool(config["create_new_change_for_all_not_in_target"]) {
+	if config["submit_type"] != "REBASE_IF_NECESSARY" || !configBool(config["reject_implicit_merges"]) || !configBool(config["require_change_id"]) || !configBool(config["create_new_change_for_all_not_in_target"]) {
 		return fmt.Errorf("%w: %s linear policy verification failed", ErrOperation, project)
 	}
 	verified, err := c.get(ctx, accessPath)

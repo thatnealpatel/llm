@@ -20,7 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func runOpenAlexWith(t *testing.T, client *http.Client, baseURL string, input map[string]any) Result {

@@ -1,6 +1,5 @@
 {{define "tool_read"}}
-### `tool_read`: File reading
+### `tool_read`
 
-Read the relevant range of a file. A regexp address selects the matching
-text, not the whole line.
+Read relevant ranges.
 {{end}}

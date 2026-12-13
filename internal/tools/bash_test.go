@@ -13,6 +13,30 @@ import (
 	"testing"
 )
 
+func TestBashOptions(t *testing.T) {
+	for _, raw := range []string{
+		`{"command":"true","background":""}`,
+		`{"command":"true","background":"bad slug"}`,
+		`{"command":"true","background":true}`,
+		`{"command":"true","timeout_seconds":-1}`,
+		`{"command":"true","timeout_seconds":9223372037}`,
+	} {
+		if _, err := ParseBash(jsontext.Value(raw)); err == nil {
+			t.Errorf("ParseBash(%s) succeeded", raw)
+		}
+	}
+	for _, raw := range []string{`{"command":"true"}`, `{"command":"true","timeout_seconds":0}`} {
+		cmd, err := ParseBash(jsontext.Value(raw))
+		if err != nil || cmd != (BashCommand{Command: "true"}) {
+			t.Errorf("ParseBash(%s) = %+v, %v, want unbounded foreground", raw, cmd, err)
+		}
+	}
+	result := (&Bash{}).Run(t.Context(), jsontext.Value(`{"command":"true","timeout_seconds":1}`))
+	if !errors.Is(result.Error, ErrNoInvocationAuthority) {
+		t.Errorf("direct Bash timeout error = %v, want %v", result.Error, ErrNoInvocationAuthority)
+	}
+}
+
 func TestBashReopenQuotedReport(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "koa"), []byte("#!/bin/sh\nprintf '%s' \"$6\"\n"), 0o700); err != nil {

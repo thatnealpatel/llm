@@ -1,6 +1,6 @@
 package dispatch
 
-import "patel.codes/yah/internal/llm"
+import "patel.codes/llm/internal/llm"
 
 type EffortSelector string
 

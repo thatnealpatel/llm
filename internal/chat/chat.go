@@ -1,10 +1,8 @@
 package chat
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"embed"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -19,19 +17,19 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	markup "patel.codes/render"
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/tui"
+	"patel.codes/llm/internal/chat/templates"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/tui"
 )
 
 const streamInterval = 250 * time.Millisecond
 
-// liveFragments names the templates that each replace the page
-// section of the same ID.
-var liveFragments = []string{"live", "status", "agents", "overlay"}
+// liveFragments names each replacement template for the page element of the
+// same ID.
+var liveFragments = []string{"live", "status", "agents", "overlay", "command-status"}
 
 var (
 	errSubmitInvalid     = errors.New("invalid submission")
@@ -42,21 +40,14 @@ var (
 	errSubmitFailed      = errors.New("submission failed")
 )
 
-var (
-	//go:embed templates
-	webFS embed.FS
-
-	templates = template.Must(template.New("").Funcs(template.FuncMap{
-		"stylesheet": markup.Stylesheet,
-	}).ParseFS(webFS, "templates/*.tmpl"))
-)
-
 type Submitter interface {
 	Submit(context.Context, string) tui.SubmitKind
+	SubmitFeedback(context.Context, string) tui.SubmitKind
 	Cancel()
 	CancelWork()
 	Pick(int)
 	Dismiss()
+	Directory() string
 	Working() bool
 	Live() tui.Live
 }
@@ -142,7 +133,7 @@ func NewHandler(submitter Submitter, journal *store.Journal, displays map[string
 }
 
 func serveShell(w http.ResponseWriter) {
-	body, err := render("shell", tui.SlashCommands)
+	body, err := templates.Render("shell", tui.SlashCommands)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -152,6 +143,22 @@ func serveShell(w http.ResponseWriter) {
 }
 
 func (h *handler) serveChat(w http.ResponseWriter, r *http.Request) {
+	if id := r.URL.Query().Get("session"); id != "" && id != h.journal.Session() {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Yah-Session", h.journal.Session())
+		w.Header().Set("Yah-Directory", strings.Map(func(r rune) rune {
+			if r < ' ' || r == '\x7f' {
+				return ' '
+			}
+			return r
+		}, h.submitter.Directory()))
+		w.Header().Set("Yah-Working", strconv.FormatBool(h.submitter.Working()))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if !isWebSocketUpgrade(r) {
 		serveShell(w)
 		return
@@ -204,6 +211,7 @@ func (h *handler) serveSocket(ws *websocket.Conn) {
 	for {
 		select {
 		case read := <-reads:
+			var submission tui.SubmitKind
 			switch read.message.Type {
 			case "cancel":
 				h.submitter.Cancel()
@@ -217,8 +225,11 @@ func (h *handler) serveSocket(ws *websocket.Conn) {
 			case "dismiss":
 				h.submitter.Dismiss()
 				continue
+			case "feedback":
+				submission = h.submitter.SubmitFeedback(ctx, read.message.Text)
+			default:
+				submission = h.submitter.Submit(ctx, read.message.Text)
 			}
-			submission := h.submitter.Submit(ctx, read.message.Text)
 			if ctx.Err() != nil {
 				return
 			}
@@ -352,7 +363,7 @@ func (h *handler) sendRecords(ws *websocket.Conn, after *uint64, size *int64) er
 		}
 	}
 	for _, record := range records {
-		body, err := render("record", record)
+		body, err := templates.Render("record", record)
 		if err != nil {
 			return err
 		}
@@ -383,7 +394,7 @@ func (h *handler) sendLive(ws *websocket.Conn, last *tui.Live, sent map[string]s
 		view.HTML = rendered
 	}
 	for _, name := range liveFragments {
-		body, err := render(name, view)
+		body, err := templates.Render(name, view)
 		if err != nil {
 			return err
 		}
@@ -512,9 +523,11 @@ func (h *handler) recordView(record store.MessageRecord, cursor uint64, results 
 		if i < len(results) {
 			result = results[i]
 		}
-		display := h.displays[call.Name]
+		display, registered := h.displays[call.Name]
 		verb := display.Verb
-		if verb == "" {
+		if !registered {
+			verb = "tool not in current registry: " + strconv.Quote(call.Name)
+		} else if verb == "" {
 			verb = strings.TrimPrefix(call.Name, tools.NamePrefix)
 		}
 		detail := ""
@@ -527,14 +540,6 @@ func (h *handler) recordView(record store.MessageRecord, cursor uint64, results 
 		})
 	}
 	return view
-}
-
-func render(name string, view any) ([]byte, error) {
-	var body bytes.Buffer
-	if err := templates.ExecuteTemplate(&body, name, view); err != nil {
-		return nil, fmt.Errorf("render %s: %w", name, err)
-	}
-	return bytes.ToValidUTF8(body.Bytes(), []byte("\uFFFD")), nil
 }
 
 func writeHTML(w http.ResponseWriter, body []byte) {

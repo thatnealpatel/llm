@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfspath"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -82,16 +82,26 @@ func Init(ctx context.Context, home string, peers yetwork.StatusClient, client *
 }
 
 // PolicyPath returns the standing-policy file and local YFS location for a
-// resolved project directory and its repository root. A mapped workspace uses
-// the same policy as its published source path.
-func PolicyPath(home, project, root string) (string, ProjectLocation, error) {
+// project directory. A mapped workspace uses the same policy as its published
+// source path.
+func PolicyPath(home, dir string) (string, ProjectLocation, error) {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return "", ProjectLocation{}, err
+	}
+	project, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", ProjectLocation{}, fmt.Errorf("resolve policy project: %w", err)
+	}
 	location, err := policyProject(home, project)
 	if err != nil {
 		return "", location, err
 	}
 	identity := location.Directory
 	if identity == "" {
-		identity = root
+		if identity, err = projectRoot(project); err != nil {
+			return "", location, err
+		}
 	}
 	return filepath.Join(home, yfspath.PolicyFile(identity)), location, nil
 }
@@ -103,7 +113,6 @@ type ProjectLocation struct {
 	Enrolled      bool
 	Directory     string
 	GerritProject string
-	HistoryStore  string
 	Workspace     bool
 }
 

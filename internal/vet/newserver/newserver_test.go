@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/newserver"
+	"patel.codes/llm/internal/vet/newserver"
 )
 
 const flaggedSrc = `package flagged

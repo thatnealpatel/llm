@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 type lifecycleContextPersister struct {
@@ -903,7 +903,7 @@ func TestBackgroundCompactionPreservesMainSettingChanges(t *testing.T) {
 		{name: "Override", want: 0},
 		{
 			name:  "ModelSwitch",
-			model: llm.CodexLuna,
+			model: llm.CodexGPT56Luna,
 			want:  125_000,
 		},
 	} {
@@ -930,7 +930,7 @@ func TestBackgroundCompactionPreservesMainSettingChanges(t *testing.T) {
 					t.Fatalf("initial setting = %v, want token count %d", got, want)
 				}
 				compaction := &compactionOwnerRequest{
-					request:    compactRequest{Kind: ContextAttemptOpportunistic},
+					request:    compactRequest{Kind: ContextAttemptOpportunistic, measurement: compactionMeasurement{input: 36_000}},
 					background: true,
 					response:   make(chan compactionResult, 1),
 				}
@@ -973,17 +973,21 @@ func TestBackgroundCompactionPreservesMainSettingChanges(t *testing.T) {
 	}
 }
 
-func TestOpportunisticCompactionUsesOrdinaryTokens(t *testing.T) {
+func TestOpportunisticCompactionUsesMeasuredInput(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name           string
 		defaultSetting int
+		input          int
+		config         uint64
 		override       *int
 		force          bool
 		want           ContextOutcome
 		calls          int
 	}{
-		{name: "Unset", want: ContextOutcomeBelow},
+		{name: "DifferentConfig", defaultSetting: 20_000, input: 22_000, config: 1, want: ContextOutcomeBelow},
+		{name: "MissingUsage", defaultSetting: 20_000, want: ContextOutcomeBelow},
+		{name: "Unset", input: 22_000, want: ContextOutcomeBelow},
 		{
 			name:  "ForcedWithoutDefault",
 			force: true,
@@ -991,18 +995,21 @@ func TestOpportunisticCompactionUsesOrdinaryTokens(t *testing.T) {
 			calls: 1,
 		},
 		{
-			name:           "DefaultAboveOrdinary",
+			name:           "JustBelowThreshold",
+			input:          29_999,
 			defaultSetting: 30_000,
 			want:           ContextOutcomeBelow,
 		},
 		{
 			name:           "DefaultBelowOrdinary",
+			input:          22_000,
 			defaultSetting: 20_000,
 			want:           ContextOutcomeCommitted,
 			calls:          1,
 		},
 		{
 			name:           "ExplicitZero",
+			input:          22_000,
 			defaultSetting: 30_000,
 			override:       new(0),
 			want:           ContextOutcomeCommitted,
@@ -1010,6 +1017,7 @@ func TestOpportunisticCompactionUsesOrdinaryTokens(t *testing.T) {
 		},
 		{
 			name:           "Negative",
+			input:          22_000,
 			defaultSetting: 30_000,
 			override:       new(-1),
 			want:           ContextOutcomeCommitted,
@@ -1032,7 +1040,11 @@ func TestOpportunisticCompactionUsesOrdinaryTokens(t *testing.T) {
 				kind = ContextAttemptCapacity
 			}
 			request := &compactionOwnerRequest{
-				request:  compactRequest{Kind: kind, Force: test.force},
+				request: compactRequest{
+					Kind:        kind,
+					Force:       test.force,
+					measurement: compactionMeasurement{input: test.input, config: test.config, endSeq: persister.snapshot.Projection.EndSeq},
+				},
 				response: make(chan compactionResult, 1),
 			}
 			if err := a.Ask(t.Context(), request); err != nil {

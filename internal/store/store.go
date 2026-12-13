@@ -33,10 +33,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
 )
 
 const (

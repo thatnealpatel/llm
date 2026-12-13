@@ -16,8 +16,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func usageInt64(value int64) *int64 { return &value }

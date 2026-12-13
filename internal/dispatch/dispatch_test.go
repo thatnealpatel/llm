@@ -6,13 +6,13 @@ import (
 	"slices"
 	"testing"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/llm"
 )
 
 func TestModelStrings(t *testing.T) {
 	models := ModelStrings()
-	for _, selector := range append([]string{"gpt-sol", "gpt-astra", "gpt-luna"}, claude.Models()...) {
+	for _, selector := range append([]string{"gpt-sol", "gpt-astra", "gpt-terra", "gpt-luna"}, claude.Models()...) {
 		if !slices.Contains(models, selector) {
 			t.Errorf("models %q missing selector %q", models, selector)
 		}

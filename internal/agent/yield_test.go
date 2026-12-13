@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestConfiguredAgentToolsValidatesDuplicateWithoutWakeTool(t *testing.T) {

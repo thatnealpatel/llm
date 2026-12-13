@@ -14,15 +14,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/store"
 )
 
 func newCancellationModel(t *testing.T, counts agent.WorkCounts) model {
@@ -55,10 +55,9 @@ func newCancellationAgent(t *testing.T) *agent.Agent {
 		t.Fatalf("CreateMain: %v", err)
 	}
 	worker := tools.NewFunction(&tools.Definition{
-		Name:       "hold",
-		Verb:       "hold",
-		Background: true,
-		Schema:     tools.Parameters{Properties: map[string]tools.Property{}},
+		Name:   tools.BashName,
+		Verb:   "hold",
+		Schema: tools.Parameters{Properties: map[string]tools.Property{}},
 	}, func(ctx context.Context, _ jsontext.Value) tools.Result {
 		<-ctx.Done()
 		return tools.Result{Error: context.Cause(ctx)}
@@ -156,8 +155,8 @@ func (h *cancellationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		for i := range tasks + children {
 			id := fmt.Sprintf("work%d", h.next.Add(1))
-			name := tools.TaskName
-			input := map[string]any{"op": "start", "tool": "hold", "slug": id, "input": map[string]any{}, "timeout_seconds": 0}
+			name := tools.BashName
+			input := map[string]any{"command": "hold", "background": id, "timeout_seconds": 0}
 			if i >= tasks {
 				name = "tool_subagent"
 				input = map[string]any{"directory": ".", "slug": id, "intent": "Complete the assignment", "message": "child wait"}

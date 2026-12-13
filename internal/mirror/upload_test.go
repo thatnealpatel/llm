@@ -11,7 +11,7 @@ import (
 
 func TestUploadHandlerPublishesModuleArtifacts(t *testing.T) {
 	root := t.TempDir()
-	const body = `{"version":"v1.2.3","info":"aW5mbwo=","mod":"bW9kdWxlIHBhdGVsLmNvZGVzL3lhaAo=","zip":"emlw"}`
+	const body = `{"version":"v1.2.3","info":"aW5mbwo=","mod":"bW9kdWxlIHBhdGVsLmNvZGVzL2xsbQo=","zip":"emlw"}`
 	server := httptest.NewTestServer(t, UploadHandler(root))
 	client := server.Client()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(body))
@@ -26,8 +26,8 @@ func TestUploadHandlerPublishesModuleArtifacts(t *testing.T) {
 	if got, want := resp.StatusCode, http.StatusNoContent; got != want {
 		t.Errorf("status = %d, want %d", got, want)
 	}
-	for suffix, want := range map[string]string{".info": "info\n", ".mod": "module patel.codes/yah\n", ".zip": "zip"} {
-		got, err := os.ReadFile(filepath.Join(root, "patel.codes", "yah", "@v", "v1.2.3"+suffix))
+	for suffix, want := range map[string]string{".info": "info\n", ".mod": "module patel.codes/llm\n", ".zip": "zip"} {
+		got, err := os.ReadFile(filepath.Join(root, "patel.codes", "llm", "@v", "v1.2.3"+suffix))
 		if err != nil {
 			t.Fatalf("read %s: %v", suffix, err)
 		}

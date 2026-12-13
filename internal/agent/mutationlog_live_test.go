@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/tools"
 )
 
 func mutationTool(name string, run func(context.Context, jsontext.Value) tools.Result) *testTool {

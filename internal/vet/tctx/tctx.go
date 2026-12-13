@@ -11,7 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 var Analyzer = &analysis.Analyzer{

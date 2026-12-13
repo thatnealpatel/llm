@@ -8,8 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 type Outcome uint8

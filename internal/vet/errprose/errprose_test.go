@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/errprose"
+	"patel.codes/llm/internal/vet/errprose"
 )
 
 const containsSrc = `package consumer

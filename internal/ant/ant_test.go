@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func frame(event, data string) string { return fmt.Sprintf("event: %s\ndata: %s\n\n", event, data) }

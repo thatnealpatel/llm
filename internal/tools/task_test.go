@@ -5,161 +5,146 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 )
 
-func TestTaskToolRendersStartAndTailOutputs(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		input  string
-		raw    string
-		output string
-	}{
-		{
-			name:   "Start",
-			input:  `{"op":"start","tool":"search","slug":"worker"}`,
-			output: `Task "worker" started (tool=search).`,
-		},
-		{
-			name:   "Tail",
-			input:  `{"op":"tail","slug":"worker"}`,
-			raw:    "latest progress",
-			output: "latest progress",
-		},
-		{
-			name:   "EmptyTail",
-			input:  `{"op":"tail","slug":"worker"}`,
-			output: "(no output yet)",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := WithTaskHandler(t.Context(), func(context.Context, TaskRequest) TaskResponse {
-				return TaskResponse{Output: test.raw}
-			})
-			got := TaskTool().Run(ctx, jsontext.Value(test.input))
-			if got.Error != nil {
-				t.Fatalf("run task tool: %v", got.Error)
-			}
-			if got, want := got.Output, test.output; got != want {
-				t.Errorf("tool output = %q, want %q", got, want)
-			}
-		})
+func TestTaskToolShape(t *testing.T) {
+	def := TaskTool().Definition()
+	if got, want := def.Name, TaskName; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+	if got, want := taskSchema.Properties["op"].Enum, []string{"list", "tail", "cancel", "inspect", "message"}; !slices.Equal(got, want) {
+		t.Errorf("operations = %v, want %v", got, want)
+	}
+	if got, want := len(taskSchema.Properties), 4; got != want {
+		t.Errorf("properties = %d, want %d", got, want)
+	}
+	for _, name := range []string{"op", "target", "lines", "body"} {
+		if _, ok := taskSchema.Properties[name]; !ok {
+			t.Errorf("property %q missing", name)
+		}
 	}
 }
 
-func TestTaskToolForwardsStartRequest(t *testing.T) {
-	wantError := errors.New("handler failure")
-	rawInput := jsontext.Value(`{"nested": [1, true], "text": "payload"}`)
-	var got TaskRequest
-	calls := 0
-	ctx := WithTaskHandler(t.Context(), func(_ context.Context, request TaskRequest) TaskResponse {
-		calls++
-		got = request
-		return TaskResponse{Output: "handler output", Error: wantError}
-	})
-	tool := TaskTool()
-	input := jsontext.Value(`{"op":"start","tool":"worker","input":{"nested": [1, true], "text": "payload"},"slug":"background","timeout_seconds":37,"lines":9}`)
-
-	result := tool.Run(ctx, input)
-	if got, want := calls, 1; got != want {
-		t.Errorf("handler calls = %d, want %d", got, want)
-	}
-	if got, want := got.Op, "start"; got != want {
-		t.Errorf("handler op = %q, want %q", got, want)
-	}
-	if got, want := got.Tool, "worker"; got != want {
-		t.Errorf("handler tool = %q, want %q", got, want)
-	}
-	if got, want := got.Slug, "background"; got != want {
-		t.Errorf("handler slug = %q, want %q", got, want)
-	}
-	if got, want := string(got.Input), string(rawInput); got != want {
-		t.Errorf("handler input = %q, want %q", got, want)
-	}
-	if got.TimeoutSeconds == nil {
-		t.Fatalf("handler timeout = nil, want 37")
-	}
-	if got, want := *got.TimeoutSeconds, 37; got != want {
-		t.Errorf("handler timeout = %d, want %d", got, want)
-	}
-	if got.Lines == nil {
-		t.Fatalf("handler lines = nil, want 9")
-	}
-	if got, want := *got.Lines, 9; got != want {
-		t.Errorf("handler lines = %d, want %d", got, want)
-	}
-	if result.Output != "handler output" {
-		t.Errorf("tool output = %q, want %q", result.Output, "handler output")
-	}
-	if result.Error != wantError {
-		t.Errorf("tool error = %v, want handler error", result.Error)
+func TestTaskToolTail(t *testing.T) {
+	for _, test := range []struct {
+		input  string
+		lines  int
+		output string
+	}{
+		{`{"op":"tail","target":"worker"}`, 0, "(no output yet)"},
+		{`{"op":"tail","target":"worker","lines":9007199254740993}`, 9007199254740993, "progress"},
+	} {
+		ctx := WithTaskHandler(t.Context(), func(_ context.Context, request TaskRequest) TaskResponse {
+			if request.Op != "tail" || request.Target != "worker" || request.Lines != test.lines {
+				t.Errorf("tail request = %+v, want worker with %d lines", request, test.lines)
+			}
+			if request.Lines == 0 {
+				return TaskResponse{}
+			}
+			return TaskResponse{Output: "progress"}
+		})
+		result := TaskTool().Run(ctx, jsontext.Value(test.input))
+		if result.Error != nil || result.Output != test.output {
+			t.Errorf("tail = %+v, want %q", result, test.output)
+		}
 	}
 }
 
 func TestTaskToolRejectsInvalidRequests(t *testing.T) {
-	tests := []struct {
-		name  string
-		input jsontext.Value
-	}{
-		{name: "MalformedJSON", input: jsontext.Value(`{"op":`)},
-		{name: "MissingOperation", input: jsontext.Value(`{"slug":"worker"}`)},
-		{name: "InvalidSlug", input: jsontext.Value(`{"op":"tail","slug":"bad!"}`)},
-		{name: "StartMissingTool", input: jsontext.Value(`{"op":"start","slug":"worker","input":{}}`)},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, input := range []string{
+		`{"op":`,
+		`{"target":"worker"}`,
+		`{"op":"unknown"}`,
+		`{"op":"start","target":"worker"}`,
+		`{"op":"tail","target":"bad!"}`,
+		`{"op":"tail","slug":"worker"}`,
+		`{"op":"list","tool":"tool_bash"}`,
+		`{"op":"list","input":{}}`,
+		`{"op":"list","timeout_seconds":1}`,
+		`{"op":"tail"}`,
+		`{"op":"cancel"}`,
+		`{"op":"inspect"}`,
+		`{"op":"tail","target":"worker","lines":null}`,
+	} {
+		t.Run(input, func(t *testing.T) {
 			called := false
 			ctx := WithTaskHandler(t.Context(), func(context.Context, TaskRequest) TaskResponse {
 				called = true
-				return TaskResponse{Output: "unexpected"}
+				return TaskResponse{}
 			})
-			result := TaskTool().Run(ctx, test.input)
+			result := TaskTool().Run(ctx, jsontext.Value(input))
 			if result.Error == nil {
-				t.Errorf("rejected request error = nil, want non-nil")
+				t.Error("error = nil, want rejection")
 			}
 			if called {
-				t.Errorf("handler called = true, want false")
+				t.Error("handler called = true, want false")
 			}
 		})
 	}
 }
 
-func TestTaskToolExactNumericArguments(t *testing.T) {
-	const exact = 9007199254740993
-	var got TaskRequest
-	called := false
+func TestTaskToolListWithoutTarget(t *testing.T) {
 	ctx := WithTaskHandler(t.Context(), func(_ context.Context, request TaskRequest) TaskResponse {
-		called = true
-		got = request
-		return TaskResponse{}
+		if got, want := request.Target, ""; got != want {
+			t.Errorf("target = %q, want %q", got, want)
+		}
+		return TaskResponse{Output: "No running tasks or subagents."}
 	})
-	result := TaskTool().Run(ctx, jsontext.Value(`{"op":"start","tool":"worker","slug":"exact","input":{"number":9007199254740993},"timeout_seconds":0,"lines":9007199254740993}`))
+	result := TaskTool().Run(ctx, jsontext.Value(`{"op":"list"}`))
 	if result.Error != nil {
 		t.Fatalf("run task: %v", result.Error)
 	}
-	if !called {
-		t.Fatal("handler not called")
+	if got, want := result.Output, "No running tasks or subagents."; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
-	if got.Lines == nil {
-		t.Fatal("lines = nil, want exact integer")
+}
+
+func TestTaskFormatter(t *testing.T) {
+	for _, test := range []struct {
+		input  string
+		output string
+		want   string
+	}{
+		{`{`, "", ""},
+		{`{"op":"tail","target":"worker"}`, "", "tail worker"},
+		{`{"op":"message","target":"yah:feedback","body":"private"}`, "", "message yah:feedback"},
+		{`{"op":"list"}`, "worker tool=tool_bash state=running\nchild subagent=abc state=working", "list · agents=1 · tools=1"},
+	} {
+		if got := (taskFormatter{}).Summary(jsontext.Value(test.input), test.output); got != test.want {
+			t.Errorf("summary(%s) = %q, want %q", test.input, got, test.want)
+		}
 	}
-	if *got.Lines != exact {
-		t.Errorf("got lines %d, want %d", *got.Lines, exact)
+}
+
+func TestTaskCancelResponse(t *testing.T) {
+	errNoWork := errors.New("no work")
+	if got := TaskCancelResponse("worker", 0, 0, errNoWork); !errors.Is(got.Error, errNoWork) {
+		t.Errorf("error = %v, want %v", got.Error, errNoWork)
 	}
-	if got.TimeoutSeconds == nil {
-		t.Fatal("timeout = nil, want explicit zero")
+	got := TaskCancelResponse("worker", 1, 2, errNoWork)
+	if got.Error != nil {
+		t.Fatalf("cancel response: %v", got.Error)
 	}
-	if *got.TimeoutSeconds != 0 {
-		t.Errorf("got timeout %d, want 0", *got.TimeoutSeconds)
+	if got, want := got.Output, `Cancellation requested for target "worker" (tasks=1, subagents=2).`; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
-	var nested struct {
-		Number int64 `json:"number"`
+}
+
+func TestTaskListResponse(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	result := TaskListResponse([]TaskListEntry{{
+		Slug:    "worker",
+		Tool:    "tool_bash",
+		Started: now.Add(-time.Second),
+	}}, nil, now)
+	if result.Error != nil {
+		t.Fatalf("list response: %v", result.Error)
 	}
-	if err := json.Unmarshal(got.Input, &nested); err != nil {
-		t.Fatalf("decode forwarded input: %v", err)
-	}
-	if nested.Number != exact {
-		t.Errorf("got nested number %d, want %d", nested.Number, exact)
+	if got, want := (taskFormatter{}).Summary(jsontext.Value(`{"op":"list"}`), result.Output), "list · agents=0 · tools=1"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
 	}
 }
 

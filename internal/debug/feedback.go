@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 // MaxFeedbackRequestBytes is the encoded

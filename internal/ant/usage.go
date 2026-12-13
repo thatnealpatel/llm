@@ -3,7 +3,7 @@ package ant
 import (
 	"encoding/json/v2"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 // UsageDecoder accumulates streaming

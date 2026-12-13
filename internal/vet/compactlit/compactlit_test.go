@@ -28,7 +28,7 @@ var slice = []int{0: 1, 1: 2, 2: 3}
 		"fixture/literals_test.go": `package fixture
 var testOnly = record{A: 1, B: 2, C: 3} // want "put each struct literal field on its own line"
 `,
-		"patel.codes/yah/internal/vet/fixture/literals.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/literals.go": `package fixture
 var self = struct { A, B, C int }{A: 1, B: 2, C: 3}
 `,
 	})
@@ -36,5 +36,5 @@ var self = struct { A, B, C int }{A: 1, B: 2, C: 3}
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/llm/internal/vet/fixture")
 }

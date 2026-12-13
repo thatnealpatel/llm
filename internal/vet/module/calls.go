@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 // Calls joins declarations and references
@@ -66,7 +66,7 @@ func BuildCalls(index *Index) *Calls {
 		direct := make(map[*ast.Ident]bool)
 		for _, file := range pkg.Syntax {
 			test := vet.IsTestFile(pkg.Fset, file.Pos())
-			if !test && !vet.IsSelfPath(pkg.PkgPath) && pkg.PkgPath != "patel.codes/yah/cmd/yet" {
+			if !test && !vet.IsSelfPath(pkg.PkgPath) && pkg.PkgPath != "patel.codes/llm/cmd/yet" {
 				for _, decl := range file.Decls {
 					fd, ok := decl.(*ast.FuncDecl)
 					if !ok || fd.Body == nil || fd.Name.Name == "_" {

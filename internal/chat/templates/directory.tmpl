@@ -1,0 +1,276 @@
+{{define "directory"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>yah command center</title>
+  {{template "style" .}}
+  <style>
+    #overlay { align-self: flex-end; }
+    #overlay:not(:empty) + #composer { margin-top: 0.5rem; }
+    #submit-status { white-space: normal; }
+    .inference, #sessions .agent {
+      font-size: clamp(0.75rem, 3.2vw, 0.9375rem);
+    }
+    .inference {
+      border-bottom: 1px solid #d0cfc8;
+      color: #525252;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.5;
+      padding-bottom: 1rem;
+    }
+    .inference header {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 0.75rem;
+    }
+    .inference h2 {
+      color: #0e7187;
+      font: inherit;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      margin: 0;
+      text-transform: uppercase;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.2rem clamp(0.4rem, 3vw, 2rem);
+    }
+    .metrics strong {
+      color: #242424;
+      font-size: 1.35em;
+    }
+    .spark, .slots {
+      display: flex;
+      align-items: end;
+      gap: 2px;
+      height: 1.6rem;
+      margin: 0.4rem 0 0.75rem;
+    }
+    .spark i, .slots i {
+      flex: 1;
+      background: #0e7187;
+      min-height: 2px;
+    }
+    .spark i.empty, .slots i.empty { background: #d6e3e5; }
+    .slots {
+      display: grid;
+      grid-auto-flow: column;
+      grid-template-rows: repeat(4, 1fr);
+      gap: 1px;
+    }
+    .slots i { height: 100%; }
+    .inference .errors { color: #b42318; }
+    @media (max-width: 24rem) {
+      .metrics strong { font-size: 1.12em; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="log"><section id="sessions">{{template "sessions" .}}</section></div>
+    <section id="overlay"></section>
+    <form id="composer">
+      <input id="message" hidden required aria-label="Working directory" placeholder="Working directory" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false">
+      <div id="controls">
+        <output id="submit-status" aria-live="polite"></output>
+        <button type="button" id="new">New session</button>
+        <button type="button" id="cancel" hidden>Cancel</button>
+        <button id="send" hidden>Start</button>
+      </div>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const sessions = document.getElementById("sessions");
+      const overlay = document.getElementById("overlay");
+      const composer = document.getElementById("composer");
+      const input = document.getElementById("message");
+      const status = document.getElementById("submit-status");
+      const create = document.getElementById("new");
+      const cancel = document.getElementById("cancel");
+      const send = document.getElementById("send");
+      let scroll = 0;
+      let picker;
+      let host;
+      const dismiss = () => {
+        if (send.disabled) return;
+        picker?.abort();
+        sessions.hidden = false;
+        overlay.replaceChildren();
+        input.hidden = cancel.hidden = send.hidden = true;
+        input.value = status.textContent = "";
+        create.hidden = false;
+        create.focus({preventScroll: true});
+        window.scrollTo(0, scroll);
+      };
+      create.addEventListener("click", async () => {
+        scroll = window.scrollY;
+        create.hidden = sessions.hidden = true;
+        pending?.abort();
+        cancel.hidden = false;
+        status.textContent = "Loading hosts…";
+        picker = new AbortController();
+        const {signal} = picker;
+        try {
+          const response = await fetch("/cc/hosts", {signal});
+          if (!response.ok) throw new Error();
+          const html = await response.text();
+          if (signal.aborted) return;
+          status.textContent = "";
+          overlay.innerHTML = html;
+          overlay.querySelector("button")?.focus({preventScroll: true});
+        } catch {
+          if (!signal.aborted) status.textContent = "Cannot list hosts.";
+        }
+      });
+      overlay.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        status.textContent = host = button.textContent;
+        overlay.replaceChildren();
+        input.hidden = send.hidden = false;
+        input.focus();
+      });
+      cancel.addEventListener("click", dismiss);
+      window.addEventListener("keydown", event => {
+        if (event.key === "Escape" && create.hidden) dismiss();
+      });
+      composer.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (send.hidden || send.disabled || !input.value.trim()) return;
+        input.disabled = send.disabled = cancel.disabled = true;
+        status.textContent = `Starting on ${host}…`;
+        let error = "Could not confirm launch. Check sessions.";
+        try {
+          const response = await fetch("/cc/session", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({host, directory: input.value}),
+            signal: AbortSignal.timeout(20000),
+          });
+          if (response.ok) {
+            const {url} = await response.json();
+            location.assign(url);
+            return;
+          }
+          error = await response.text();
+          if (response.status === 400) {
+            input.disabled = send.disabled = cancel.disabled = false;
+            status.textContent = `${host}: ${error}`;
+            input.focus();
+            return;
+          }
+        } catch (cause) {
+          console.warn("Session launch failed", cause);
+        }
+        input.disabled = send.disabled = cancel.disabled = false;
+        dismiss();
+        status.textContent = `${host}: ${error}`;
+        refresh();
+      });
+      window.addEventListener("pageshow", event => {
+        if (!event.persisted) return;
+        input.disabled = send.disabled = cancel.disabled = false;
+        if (create.hidden) dismiss();
+        refresh();
+      });
+      const stale = "Could not refresh sessions.";
+      let pending;
+      const refresh = async () => {
+        if (document.hidden || create.hidden) {
+          pending?.abort();
+          return;
+        }
+        if (pending && !pending.signal.aborted) return;
+        const request = pending = new AbortController();
+        try {
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
+          const response = await fetch("/cc/sessions", {signal});
+          if (!response.ok) throw new Error(response.status);
+          const html = await response.text();
+          if (request.signal.aborted || sessions.querySelector("a:active")) return;
+          if (status.textContent === stale) status.textContent = "";
+          const focus = sessions.querySelector("a:focus")?.id;
+          sessions.innerHTML = html;
+          if (focus) document.getElementById(focus)?.focus({preventScroll: true});
+        } catch {
+          if (!request.signal.aborted && !status.textContent) status.textContent = stale;
+        } finally {
+          if (pending === request) pending = null;
+        }
+      };
+      refresh();
+      setInterval(refresh, 15000);
+      document.addEventListener("visibilitychange", refresh);
+    })();
+  </script>
+</body>
+</html>
+{{end}}
+
+{{define "sessions"}}
+{{with .Inference}}
+<section class="inference" aria-label="Inference">
+  <header><h2>Inference</h2><span>last 60s</span></header>
+  <div class="metrics">
+    <div title="Inference slots in use now">
+      Active<br><strong>{{.Active}}</strong> / {{.Capacity}}
+      <div class="slots" aria-hidden="true">
+        {{range $i := .Capacity}}<i{{if ge $i $.Inference.Active}} class="empty"{{end}}></i>{{end}}
+      </div>
+    </div>
+    <div title="Requests dispatched per second, excluding retries">
+      Throughput<br><strong>{{printf "%.2f" .RequestRate}}</strong> req/s
+      {{template "spark" .RequestBars}}
+    </div>
+    <div title="Reported output tokens per second, counted at completion">
+      Output<br><strong>{{printf "%.0f" .OutputRate}}</strong> tok/s
+      {{template "spark" .OutputBars}}
+    </div>
+    <span>{{.Requests}} request{{if ne .Requests 1}}s{{end}}</span>
+    <span>{{.Retries}} {{if eq .Retries 1}}retry{{else}}retries{{end}}</span>
+    <span{{if .Errors}} class="errors"{{end}}>{{.Errors}} error{{if ne .Errors 1}}s{{end}}</span>
+    <span>{{.InputTotal}} input</span>
+    <span>{{.OutputTotal}} output</span>
+    <span title="Share of input tokens cached where reported">{{.CacheRate}} cached</span>
+  </div>
+  {{with .Limited}}<div class="errors">HTTP 429: {{.}}</div>{{end}}
+</section>
+{{end}}
+{{range $machine, $sessions := .Hosts}}
+<menu class="overlay">
+  <li class="overlay-title">{{$machine}}</li>
+  {{range $sessions}}
+  <li class="agent {{.Status}}">
+    <a id="session-{{.UUID}}" href="{{.URL}}?session={{.UUID}}">
+      {{- if .Status}}<span class="agent-glyph">○</span> {{end -}}
+      {{if .Directory}}{{.Directory}}{{else}}{{.UUID}}{{end -}}
+      {{with .Status}} <span class="agent-meta">· {{.}}</span>{{end -}}
+      {{if .Directory}}<br>  <span class="agent-meta">{{printf "%.8s" .UUID}}</span>{{end -}}
+    </a>
+  </li>
+  {{end}}
+</menu>
+{{else}}
+<article class="message system">No active sessions.</article>
+{{end}}
+{{end}}
+
+{{define "hosts"}}
+<menu class="overlay">
+  <li class="overlay-title">new session</li>
+  {{range $name, $_ := .}}
+  <li><button type="button">{{$name}}</button></li>
+  {{else}}
+  <li>No sandbox hosts online.</li>
+  {{end}}
+</menu>
+{{end}}
+
+{{define "spark"}}
+<div class="spark" aria-hidden="true">
+  {{range .}}<i style="height: {{.}}%"{{if not .}} class="empty"{{end}}></i>{{end}}
+</div>
+{{end}}

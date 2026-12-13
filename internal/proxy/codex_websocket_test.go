@@ -20,10 +20,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
 )
 
 const testSession = "01a17046-450a-776a-ad20-63a778652fee"
@@ -147,7 +147,8 @@ func observeCodexWS(t *testing.T, p *proxy) (inferenceRecords, <-chan supermarke
 	}))
 	records := make(inferenceRecords, 16)
 	p.journal = &inferenceJournal{
-		logger: slog.New(records),
+		traffic: new(inferenceTraffic),
+		logger:  slog.New(records),
 		publisher: &generationPublisher{
 			endpoint: sink.URL + "/generations",
 			client:   sink.Client(),
@@ -270,6 +271,10 @@ func TestCodexWebSocketRelay(t *testing.T) {
 		if got, want := g.SessionID, testSession; got != want {
 			t.Errorf("generation %d session = %q, want %q", i, got, want)
 		}
+	}
+	panel := p.inferencePanel()
+	if panel.Active != 0 || panel.Requests != 2 || panel.InputTotal != "20" || panel.OutputTotal != "4" || panel.CacheRate != "40%" {
+		t.Errorf("unexpected inference panel after two responses: %+v", panel)
 	}
 }
 
@@ -554,24 +559,61 @@ func dialCodexWS(t *testing.T, p *proxy) *websocket.Conn {
 	return conn
 }
 
-func TestCodexWebSocketTypelessErrorFinishesResponse(t *testing.T) {
-	up := &codexWSUpstream{t: t,
-		respond: func(ctx context.Context, conn *websocket.Conn, call int) bool {
-			return sendEvents(ctx, conn, `{"error":{"code":"server_error","message":"boom"}}`)
-		},
+func TestCodexWebSocketStatuslessErrorFinishesResponse(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		frame string
+	}{
+		{name: "Typed", frame: `{"type":"error","error":{"code":"invalid_request_error","message":"Request blocked."}}`},
+		{name: "Typeless", frame: `{"error":{"code":"invalid_request_error","message":"Request blocked."}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const completed = `{"type":"response.completed","response":{"id":"after","status":"completed"}}`
+			up := &codexWSUpstream{t: t,
+				respond: func(ctx context.Context, conn *websocket.Conn, call int) bool {
+					if call == 1 {
+						return sendEvents(ctx, conn, tt.frame)
+					}
+					return sendEvents(ctx, conn, completed)
+				},
+			}
+			p := newCodexProxyHandler(t, up)
+			p.inference = make(chan struct{}, 1)
+			conn := dialCodexWS(t, p)
+			exchangeCodexWebSocketResponse(t, conn, tt.frame)
+			exchangeCodexWebSocketResponse(t, conn, completed)
+			if got, want := p.inferencePanel().Errors, int64(1); got != want {
+				t.Errorf("panel errors = %d, want %d", got, want)
+			}
+		})
 	}
-	p := newCodexProxyHandler(t, up)
-	records, _ := observeCodexWS(t, p)
-	conn := dialCodexWS(t, p)
-	if err := conn.Write(t.Context(), websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","input":[]}`)); err != nil {
-		t.Fatalf("write: %v", err)
+}
+
+func exchangeCodexWebSocketResponse(t *testing.T, conn *websocket.Conn, want string) {
+	t.Helper()
+	create := []byte(`{"type":"response.create","model":"gpt-5.5","input":[]}`)
+	if err := conn.Write(t.Context(), websocket.MessageText, create); err != nil {
+		t.Fatalf("write response.create: %v", err)
 	}
-	record := <-records
-	if got, want := recordAttr(record, "outcome"), string(outcomeOK); got != want {
-		t.Errorf("outcome = %q, want %q (finished by the error frame, not teardown)", got, want)
+	typ, data, err := conn.Read(t.Context())
+	if err != nil {
+		t.Fatalf("read generation announcement: %v", err)
 	}
-	if got := recordAttr(record, "attempts"); !strings.Contains(got, "server_error") {
-		t.Errorf("attempts = %s, want server_error class", got)
+	var event struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		t.Fatalf("decode generation announcement: %v", err)
+	}
+	if typ != websocket.MessageText || event.Type != codex.GenerationEvent {
+		t.Errorf("generation announcement = (%v, %s), want text %q event", typ, data, codex.GenerationEvent)
+	}
+	typ, data, err = conn.Read(t.Context())
+	if err != nil {
+		t.Fatalf("read upstream frame: %v", err)
+	}
+	if typ != websocket.MessageText || string(data) != want {
+		t.Errorf("upstream frame = (%v, %s), want text %s", typ, data, want)
 	}
 }
 
@@ -597,40 +639,8 @@ func TestCodexWebSocketForwardsUnauthorizedErrors(t *testing.T) {
 			p := newCodexProxyHandler(t, up)
 			records, _ := observeCodexWS(t, p)
 			conn := dialCodexWS(t, p)
-			create := []byte(`{"type":"response.create","model":"gpt-5.5","input":[]}`)
 
-			readGeneration := func() {
-				t.Helper()
-				typ, data, err := conn.Read(t.Context())
-				if err != nil {
-					t.Fatalf("read generation announcement: %v", err)
-				}
-				var event struct {
-					Type string `json:"type"`
-				}
-				if err := json.Unmarshal(data, &event); err != nil {
-					t.Fatalf("decode generation announcement: %v", err)
-				}
-				if typ != websocket.MessageText || event.Type != codex.GenerationEvent {
-					t.Errorf("generation announcement = (%v, %s), want text %q event", typ, data, codex.GenerationEvent)
-				}
-			}
-			writeCreate := func() {
-				t.Helper()
-				if err := conn.Write(t.Context(), websocket.MessageText, create); err != nil {
-					t.Fatalf("write response.create: %v", err)
-				}
-				readGeneration()
-			}
-
-			writeCreate()
-			typ, data, err := conn.Read(t.Context())
-			if err != nil {
-				t.Fatalf("read upstream error frame: %v", err)
-			}
-			if typ != websocket.MessageText || string(data) != tt.frame {
-				t.Errorf("upstream error frame = (%v, %s), want text %s", typ, data, tt.frame)
-			}
+			exchangeCodexWebSocketResponse(t, conn, tt.frame)
 			record := <-records
 			if got, want := recordAttr(record, "status"), "401"; got != want {
 				t.Errorf("journal status = %q, want %q", got, want)
@@ -642,14 +652,7 @@ func TestCodexWebSocketForwardsUnauthorizedErrors(t *testing.T) {
 				t.Errorf("attempts = %s, want auth error class", got)
 			}
 
-			writeCreate()
-			typ, data, err = conn.Read(t.Context())
-			if err != nil {
-				t.Fatalf("read frame after upstream error: %v", err)
-			}
-			if typ != websocket.MessageText || string(data) != completed {
-				t.Errorf("frame after upstream error = (%v, %s), want text %s", typ, data, completed)
-			}
+			exchangeCodexWebSocketResponse(t, conn, completed)
 			if record := <-records; recordAttr(record, "status") != "200" {
 				t.Errorf("journal status after upstream error = %q, want 200", recordAttr(record, "status"))
 			}

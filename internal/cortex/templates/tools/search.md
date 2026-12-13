@@ -1,10 +1,6 @@
 {{define "tool_search"}}
-### `tool_search`: Search the internet
+### `tool_search`
 
-Prefer `context` for background research; it returns excerpts via Brave.
-Use `web` to find a primary source by title or a distinctive phrase.
-Set `freshness` when the question calls for results from a specific period.
-{{- if hasTool . "tool_fetch"}}
-Fetch the canonical source to confirm.
-{{- end}}
+Use `context` for background, `web` for primary sources, and `freshness`
+when time matters. Fetch the canonical source to confirm.
 {{end}}

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/yfs"
 )
 
 func TestHarnessContextEscapesBody(t *testing.T) {
@@ -26,7 +26,6 @@ func TestHarnessContextLocationRules(t *testing.T) {
 		Enrolled:      true,
 		Directory:     "/home/dev/p/yah",
 		GerritProject: "yah",
-		HistoryStore:  "/home/dev/.yah/vcs/-home-dev-p-dev's project",
 	}
 	mapped, err := HarnessContext("/session", projection.Directory, projection)
 	if err != nil {
@@ -36,8 +35,8 @@ func TestHarnessContextLocationRules(t *testing.T) {
 	if !ok {
 		t.Fatalf("mapped context missing global rules")
 	}
-	if !strings.Contains(projectRules, `-R '/home/dev/.yah/vcs/-home-dev-p-dev'\''s project' log`) {
-		t.Errorf("missing quoted repository path in %q", projectRules)
+	if !strings.Contains(projectRules, "yah fs log -n 30 -r 'ancestors(trunk())'") {
+		t.Errorf("missing accepted history command in %q", projectRules)
 	}
 	const leanBuild = "`flock .lake/lockfile lake build`"
 	if contains := strings.Contains(projectRules, leanBuild); !contains {
@@ -70,7 +69,7 @@ func TestHarnessContextLocationRules(t *testing.T) {
 				"new patch set",
 				"`tool_bash` prepares the Lake cache",
 			},
-			absent: []string{"thatnealpatel/", "every 15 seconds", "`yah fs checkout <num>`", "jj --ignore-working-copy", "flock"},
+			absent: []string{"thatnealpatel/", "every 15 seconds", "`yah fs checkout <num>`", "yah fs log", "flock"},
 		},
 		{
 			name:     "Unmapped",

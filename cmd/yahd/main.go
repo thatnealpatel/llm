@@ -15,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yahd"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yahd"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 
@@ -101,6 +101,9 @@ func run(ctx context.Context, args []string) error {
 	defer sweep.Wait()
 	sweepCtx, stopSweep := context.WithCancel(ctx)
 	defer stopSweep()
+	sweep.Go(func() {
+		yahd.RunDiskSweeps(sweepCtx, binDir)
+	})
 	if slices.Contains(roles, "sandbox") {
 		sweep.Go(func() {
 			yahd.RunYFS(sweepCtx, security.HomeDir, client)

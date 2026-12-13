@@ -15,7 +15,10 @@ func TestPolicyPath(t *testing.T) {
 		return filepath.Join(home, ".config", "yah", key, "system.md")
 	}
 	project := filepath.Join(home, "a", "project", "sub")
-	got, location, err := PolicyPath(home, project, project)
+	if err := os.MkdirAll(filepath.Join(project, ".jj"), 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	got, location, err := PolicyPath(home, project)
 	if err != nil || got != policyFile("a/project/sub") {
 		t.Errorf("unenrolled PolicyPath = %q, %v, want %q, nil", got, err, policyFile("a/project/sub"))
 	}
@@ -68,7 +71,14 @@ func TestPolicyPath(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := PolicyPath(home, filepath.Join(home, tc.project), filepath.Join(home, tc.root))
+			if err := os.MkdirAll(filepath.Join(home, tc.root, ".jj"), 0o700); err != nil {
+				t.Fatalf("create repository marker: %v", err)
+			}
+			project := filepath.Join(home, tc.project)
+			if err := os.MkdirAll(project, 0o700); err != nil {
+				t.Fatalf("create project: %v", err)
+			}
+			got, _, err := PolicyPath(home, project)
 			if err != nil {
 				t.Fatalf("PolicyPath: %v", err)
 			}
@@ -76,6 +86,47 @@ func TestPolicyPath(t *testing.T) {
 				t.Errorf("policy path = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestPolicyProjectIdentity(t *testing.T) {
+	base, home := t.TempDir(), t.TempDir()
+	first := filepath.Join(base, "project")
+	if err := os.Mkdir(first, 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(first, ".jj"), 0o700); err != nil {
+		t.Fatalf("create repository marker: %v", err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(first, alias); err != nil {
+		t.Fatalf("create project alias: %v", err)
+	}
+	one, _, err := PolicyPath(home, first)
+	if err != nil {
+		t.Fatalf("first policy path: %v", err)
+	}
+	want := filepath.Join(home, ".config", "yah", strings.ReplaceAll(first, string(filepath.Separator), "-"), "system.md")
+	if one != want {
+		t.Errorf("policy path = %q, want %q", one, want)
+	}
+	got, _, err := PolicyPath(home, alias)
+	if err != nil {
+		t.Fatalf("alias policy path: %v", err)
+	}
+	if got != one {
+		t.Errorf("alias policy path = %q, want %q", got, one)
+	}
+	subdir := filepath.Join(first, "subdir")
+	if err := os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatalf("create subdirectory: %v", err)
+	}
+	got, _, err = PolicyPath(home, subdir)
+	if err != nil {
+		t.Fatalf("subdirectory policy path: %v", err)
+	}
+	if got != one {
+		t.Errorf("subdirectory policy path = %q, want %q", got, one)
 	}
 }
 
@@ -163,7 +214,10 @@ func TestWorkspacePolicyUsesBackingRepo(t *testing.T) {
 			if !tc.mapped {
 				want = filepath.Join(home, ".config", "yah", strings.ReplaceAll(workspace, "/", "-"), "system.md")
 			}
-			got, location, err := PolicyPath(home, project, workspace)
+			if tc.nestedGit {
+				want = filepath.Join(home, ".config", "yah", strings.ReplaceAll(project, "/", "-"), "system.md")
+			}
+			got, location, err := PolicyPath(home, project)
 			if err != nil {
 				t.Fatalf("PolicyPath: %v", err)
 			}

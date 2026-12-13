@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 type laneProvider struct {
@@ -114,12 +114,11 @@ func laneModels(t *testing.T) *llm.Registry {
 	return models
 }
 
-func newLaneTool(name string, background bool, run func(context.Context, jsontext.Value) tools.Result) *testTool {
+func newLaneTool(name string, run func(context.Context, jsontext.Value) tools.Result) *testTool {
 	return &testTool{
-		Name:       name,
-		Background: background,
-		Schema:     tools.Parameters{},
-		RunFunc:    run,
+		Name:    name,
+		Schema:  tools.Parameters{},
+		RunFunc: run,
 	}
 }
 
@@ -186,6 +185,28 @@ func laneTakeBus(t *testing.T, agent *Agent) []BusMessage {
 	return messages
 }
 
+func laneBash(t *testing.T, a *Agent, slug, command string, seconds *int) tools.Result {
+	t.Helper()
+	args := map[string]any{"command": command}
+	if slug != "" {
+		args["background"] = slug
+	}
+	if seconds != nil {
+		args["timeout_seconds"] = *seconds
+	}
+	input, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := newToolExecutor(a, turnInput{model: *laneModel(), provider: a.provider})
+	_, result, _ := executor.runTool(t.Context(), toolRequest{
+		AgentID: a.id,
+		Tool:    tools.BashName,
+		Input:   input,
+	})
+	return result
+}
+
 func laneTask(t *testing.T, agent *Agent, request tools.TaskRequest) tools.TaskResponse {
 	t.Helper()
 	return agent.taskHandler(t.Context(), request)
@@ -206,6 +227,17 @@ func assertSpillMetadata(t *testing.T, output, format, summary string) {
 	}
 	if got, want := metadata.Summary, summary; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+func TestToolEventsDistinguishUnregisteredCalls(t *testing.T) {
+	executor := toolExecutor{tools: []registeredTool{registerTool(yieldTool())}}
+	for _, name := range []string{yieldName, "toolash"} {
+		call := newToolCall(toolRequest{Tool: name})
+		event := executor.toolEvent(call, ToolStart, "", completedToolCall{})
+		if got, want := event.Unregistered, name == "toolash"; got != want {
+			t.Errorf("%s unregistered = %t, want %t", name, got, want)
+		}
 	}
 }
 
@@ -266,7 +298,7 @@ func TestTaskAdmissionCancellationAndCleanup(t *testing.T) {
 		started := make(chan struct{}, 2)
 		cancelled := make(chan error, 2)
 		release := make(chan struct{})
-		worker := newLaneTool("hold", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 			started <- struct{}{}
 			<-ctx.Done()
 			cancelled <- context.Cause(ctx)
@@ -274,32 +306,24 @@ func TestTaskAdmissionCancellationAndCleanup(t *testing.T) {
 			return tools.Result{Error: context.Cause(ctx)}
 		})
 		running := startLaneAgent(t, Params{
-			Tools: []tools.Tool{worker},
+			Tools: []tools.Tool{worker, tools.TaskTool()},
 			ID:    "task-owner",
 		})
-		if response := laneTask(t, running.agent, tools.TaskRequest{
-			Op:   "start",
-			Tool: "hold",
-			Slug: "same",
-		}); response.Error != nil {
+		if response := laneBash(t, running.agent, "same", "hold", nil); response.Error != nil {
 			t.Fatalf("start task: %v", response.Error)
-		} else if got, want := response.Output, ""; got != want {
-			t.Errorf("raw start output = %q, want %q", got, want)
+		} else if got, want := response.Output, `Task "same" started.`; got != want {
+			t.Errorf("start output = %q, want %q", got, want)
 		}
 		<-started
-		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "tail", Slug: "same"}); response.Error != nil {
+		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "tail", Target: "same"}); response.Error != nil {
 			t.Fatalf("tail empty task: %v", response.Error)
 		} else if got, want := response.Output, ""; got != want {
 			t.Errorf("raw empty tail output = %q, want %q", got, want)
 		}
-		if got := laneTask(t, running.agent, tools.TaskRequest{
-			Op:   "start",
-			Tool: "hold",
-			Slug: "same",
-		}).Error; !errors.Is(got, errDuplicateTaskSlug) {
+		if got := laneBash(t, running.agent, "same", "hold", nil).Error; !errors.Is(got, errDuplicateTaskSlug) {
 			t.Errorf("duplicate error = %v, want %v", got, errDuplicateTaskSlug)
 		}
-		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Slug: "same"}); response.Error != nil {
+		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Target: "same"}); response.Error != nil {
 			t.Fatalf("cancel task: %v", response.Error)
 		}
 		if got := <-cancelled; !errors.Is(got, errTaskCancelled) {
@@ -308,11 +332,7 @@ func TestTaskAdmissionCancellationAndCleanup(t *testing.T) {
 		if got, want := NewWorkTree(running.agent).LiveWork(t.Context()).Tasks, 1; got != want {
 			t.Errorf("tasks before worker completion = %d, want %d", got, want)
 		}
-		if got := laneTask(t, running.agent, tools.TaskRequest{
-			Op:   "start",
-			Tool: "hold",
-			Slug: "same",
-		}).Error; !errors.Is(got, errDuplicateTaskSlug) {
+		if got := laneBash(t, running.agent, "same", "hold", nil).Error; !errors.Is(got, errDuplicateTaskSlug) {
 			t.Errorf("reuse before cleanup error = %v, want %v", got, errDuplicateTaskSlug)
 		}
 		close(release)
@@ -320,15 +340,11 @@ func TestTaskAdmissionCancellationAndCleanup(t *testing.T) {
 		if got, want := NewWorkTree(running.agent).LiveWork(t.Context()).Tasks, 0; got != want {
 			t.Errorf("tasks after worker completion = %d, want %d", got, want)
 		}
-		if response := laneTask(t, running.agent, tools.TaskRequest{
-			Op:   "start",
-			Tool: "hold",
-			Slug: "same",
-		}); response.Error != nil {
+		if response := laneBash(t, running.agent, "same", "hold", nil); response.Error != nil {
 			t.Fatalf("reuse task slug: %v", response.Error)
 		}
 		<-started
-		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Slug: "same"}); response.Error != nil {
+		if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Target: "same"}); response.Error != nil {
 			t.Fatalf("cancel reused task: %v", response.Error)
 		}
 		synctest.Wait()
@@ -389,7 +405,7 @@ func TestTaskTimeoutPolicies(t *testing.T) {
 	}{
 		{
 			name:        "Default",
-			wantTimeout: defaultTaskTimeout,
+			wantTimeout: 15 * time.Minute,
 			wantCause:   errTaskTimeout,
 		},
 		{
@@ -411,23 +427,18 @@ func TestTaskTimeoutPolicies(t *testing.T) {
 				events := make(chan Event, 4)
 				started := make(chan struct{})
 				cause := make(chan error, 1)
-				worker := newLaneTool("wait", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+				worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 					close(started)
 					<-ctx.Done()
 					cause <- context.Cause(ctx)
 					return tools.Result{Error: context.Cause(ctx)}
 				})
 				running := startLaneAgent(t, Params{
-					Tools: []tools.Tool{worker},
+					Tools: []tools.Tool{worker, tools.TaskTool()},
 					ID:    "timeout-owner",
 					Sink:  func(event Event) { events <- event },
 				})
-				if response := laneTask(t, running.agent, tools.TaskRequest{
-					Op:             "start",
-					Tool:           "wait",
-					Slug:           "timed",
-					TimeoutSeconds: test.seconds,
-				}); response.Error != nil {
+				if response := laneBash(t, running.agent, "timed", "wait", test.seconds); response.Error != nil {
 					t.Fatalf("start task: %v", response.Error)
 				}
 				<-started
@@ -436,7 +447,7 @@ func TestTaskTimeoutPolicies(t *testing.T) {
 					t.Errorf("timeout = %s, want %s", got, want)
 				}
 				if test.cancel {
-					if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Slug: "timed"}); response.Error != nil {
+					if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Target: "timed"}); response.Error != nil {
 						t.Fatalf("cancel task: %v", response.Error)
 					}
 				}
@@ -456,7 +467,7 @@ func TestTaskProgressTailBounds(t *testing.T) {
 		release := make(chan struct{})
 		newest := fmt.Sprintf("line-%04d", taskRingCap+31)
 		oversized := strings.Repeat("é", taskProgressEntryByteCap) + string([]byte{0xff}) + "\n"
-		worker := newLaneTool("report", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 			progress := tools.ProgressWriter(ctx, io.Discard)
 			for i := range taskRingCap + 32 {
 				if _, err := fmt.Fprintf(progress, "line-%04d\n", i); err != nil {
@@ -475,23 +486,18 @@ func TestTaskProgressTailBounds(t *testing.T) {
 			}
 		})
 		running := startLaneAgent(t, Params{
-			Tools: []tools.Tool{worker},
+			Tools: []tools.Tool{worker, tools.TaskTool()},
 			ID:    "progress-owner",
 		})
-		if response := laneTask(t, running.agent, tools.TaskRequest{
-			Op:   "start",
-			Tool: "report",
-			Slug: "stream",
-		}); response.Error != nil {
+		if response := laneBash(t, running.agent, "stream", "report", nil); response.Error != nil {
 			t.Fatalf("start task: %v", response.Error)
 		}
 		<-reported
 		synctest.Wait()
-		one := 1
 		latest := laneTask(t, running.agent, tools.TaskRequest{
-			Op:    "tail",
-			Slug:  "stream",
-			Lines: &one,
+			Op:     "tail",
+			Target: "stream",
+			Lines:  1,
 		})
 		if latest.Error != nil {
 			t.Fatalf("tail latest progress: %v", latest.Error)
@@ -506,11 +512,10 @@ func TestTaskProgressTailBounds(t *testing.T) {
 		if got, want := strings.HasSuffix(latest.Output, "�\n"), true; got != want {
 			t.Errorf("latest progress has replacement suffix = %t, want %t", got, want)
 		}
-		all := taskRingCap * 2
 		tail := laneTask(t, running.agent, tools.TaskRequest{
-			Op:    "tail",
-			Slug:  "stream",
-			Lines: &all,
+			Op:     "tail",
+			Target: "stream",
+			Lines:  taskRingCap * 2,
 		})
 		if tail.Error != nil {
 			t.Fatalf("tail progress: %v", tail.Error)
@@ -534,8 +539,9 @@ func TestTaskOwnerIsolationAndExactlyOnceCompletion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan string, 2)
 		release := make(chan struct{})
-		worker := newLaneTool("owned", true, func(ctx context.Context, input jsontext.Value) tools.Result {
-			name := strings.Trim(string(input), `"`)
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, input jsontext.Value) tools.Result {
+			cmd, _ := tools.ParseBash(input)
+			name := cmd.Command
 			started <- name
 			if name == "complete" {
 				return tools.Result{Output: strings.Repeat("x", taskCompletionByteCap*2) + string([]byte{0xff})}
@@ -546,29 +552,19 @@ func TestTaskOwnerIsolationAndExactlyOnceCompletion(t *testing.T) {
 		})
 		firstEvents, secondEvents := make(chan Event, 4), make(chan Event, 4)
 		first := startLaneAgent(t, Params{
-			Tools: []tools.Tool{worker},
+			Tools: []tools.Tool{worker, tools.TaskTool()},
 			ID:    "first-owner",
 			Sink:  func(event Event) { firstEvents <- event },
 		})
 		second := startLaneAgent(t, Params{
-			Tools: []tools.Tool{worker},
+			Tools: []tools.Tool{worker, tools.TaskTool()},
 			ID:    "second-owner",
 			Sink:  func(event Event) { secondEvents <- event },
 		})
-		if response := laneTask(t, first.agent, tools.TaskRequest{
-			Op:    "start",
-			Tool:  "owned",
-			Slug:  "same",
-			Input: jsontext.Value(`"complete"`),
-		}); response.Error != nil {
+		if response := laneBash(t, first.agent, "same", "complete", nil); response.Error != nil {
 			t.Fatalf("start first task: %v", response.Error)
 		}
-		if response := laneTask(t, second.agent, tools.TaskRequest{
-			Op:    "start",
-			Tool:  "owned",
-			Slug:  "same",
-			Input: jsontext.Value(`"blocked"`),
-		}); response.Error != nil {
+		if response := laneBash(t, second.agent, "same", "blocked", nil); response.Error != nil {
 			t.Fatalf("start second task: %v", response.Error)
 		}
 		for range 2 {
@@ -581,10 +577,10 @@ func TestTaskOwnerIsolationAndExactlyOnceCompletion(t *testing.T) {
 		if got, want := busPendingForTest(t, second.agent), 0; got != want {
 			t.Errorf("second owner bus = %d, want %d", got, want)
 		}
-		if response := laneTask(t, first.agent, tools.TaskRequest{Op: "cancel", Slug: "same"}); !errors.Is(response.Error, errNoCancellableWork) {
+		if response := laneTask(t, first.agent, tools.TaskRequest{Op: "cancel", Target: "same"}); !errors.Is(response.Error, errNoCancellableWork) {
 			t.Errorf("completed task cancellation error = %v, want %v", response.Error, errNoCancellableWork)
 		}
-		if response := laneTask(t, second.agent, tools.TaskRequest{Op: "cancel", Slug: "same"}); response.Error != nil {
+		if response := laneTask(t, second.agent, tools.TaskRequest{Op: "cancel", Target: "same"}); response.Error != nil {
 			t.Fatalf("cancel second task: %v", response.Error)
 		}
 		close(release)
@@ -593,7 +589,7 @@ func TestTaskOwnerIsolationAndExactlyOnceCompletion(t *testing.T) {
 		if got, want := len(messages), 1; got != want {
 			t.Fatalf("first owner completions = %d, want %d", got, want)
 		}
-		if want := `<yah type="external" source="owned">Last output:`; !strings.Contains(messages[0].Content, want) {
+		if want := `<yah type="external" source="tool_bash">Last output:`; !strings.Contains(messages[0].Content, want) {
 			t.Errorf("completion = %q, want source envelope %q", messages[0].Content, want)
 		}
 		if len(messages[0].Content) > taskCompletionByteCap || !utf8.ValidString(messages[0].Content) || !strings.Contains(messages[0].Content, "finished") {
@@ -636,7 +632,7 @@ func TestTaskCancelFinishRaceHasOneTerminal(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-				worker := newLaneTool("race", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+				worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 					close(started)
 					select {
 					case <-release:
@@ -649,20 +645,16 @@ func TestTaskCancelFinishRaceHasOneTerminal(t *testing.T) {
 				})
 				events := make(chan Event, 8)
 				running := startLaneAgent(t, Params{
-					Tools: []tools.Tool{worker},
+					Tools: []tools.Tool{worker, tools.TaskTool()},
 					ID:    "race-owner",
 					Sink:  func(event Event) { events <- event },
 				})
-				if response := laneTask(t, running.agent, tools.TaskRequest{
-					Op:   "start",
-					Tool: "race",
-					Slug: "race",
-				}); response.Error != nil {
+				if response := laneBash(t, running.agent, "race", "race", nil); response.Error != nil {
 					t.Fatalf("start task: %v", response.Error)
 				}
 				<-started
 				if test.cancelFirst {
-					if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Slug: "race"}); response.Error != nil {
+					if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Target: "race"}); response.Error != nil {
 						t.Fatalf("cancel task: %v", response.Error)
 					}
 					<-cancelled
@@ -671,7 +663,7 @@ func TestTaskCancelFinishRaceHasOneTerminal(t *testing.T) {
 					close(release)
 				}
 				synctest.Wait()
-				if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Slug: "race"}); !errors.Is(response.Error, errNoCancellableWork) {
+				if response := laneTask(t, running.agent, tools.TaskRequest{Op: "cancel", Target: "race"}); !errors.Is(response.Error, errNoCancellableWork) {
 					t.Errorf("late cancellation error = %v, want %v", response.Error, errNoCancellableWork)
 				}
 				done := 0
@@ -693,33 +685,6 @@ func TestTaskCancelFinishRaceHasOneTerminal(t *testing.T) {
 					t.Errorf("completion messages = %d, want %d", got, want)
 				}
 			})
-		})
-	}
-}
-
-func TestTaskabilityBackgroundOptIn(t *testing.T) {
-	t.Parallel()
-	terminal := newLaneTool("terminal", true, nil)
-	terminal.Terminal = true
-	for _, test := range []struct {
-		name string
-		tool tools.Tool
-		want bool
-	}{
-		{
-			name: "OptIn",
-			tool: newLaneTool("background", true, nil),
-			want: true,
-		},
-		{name: "Default", tool: newLaneTool("ordinary", false, nil)},
-		{name: "Task", tool: tools.TaskTool()},
-		{name: "Message", tool: tools.MessageTool()},
-		{name: "Terminal", tool: terminal},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := taskable(test.tool); got != test.want {
-				t.Errorf("taskable = %t, want %t", got, test.want)
-			}
 		})
 	}
 }

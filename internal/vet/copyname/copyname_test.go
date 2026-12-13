@@ -44,7 +44,7 @@ func use() { copy() }
 		"fixture/names_test.go": `package fixture
 func testOnly() { copy := 1; _ = copy }
 `,
-		"patel.codes/yah/internal/vet/fixture/names.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/names.go": `package fixture
 var copy int
 `,
 	})
@@ -52,5 +52,5 @@ var copy int
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "clean", "function", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "clean", "function", "patel.codes/llm/internal/vet/fixture")
 }

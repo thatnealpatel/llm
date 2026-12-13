@@ -21,7 +21,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func sseServer(t *testing.T, handler func(w http.ResponseWriter, flusher http.Flusher)) *httptest.Server {

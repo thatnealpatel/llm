@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 var (
@@ -105,7 +105,7 @@ func runSelector(ctx context.Context, name, directory string, request []byte) (j
 		pin := llm.DispatchSelectorNative
 		cmd = exec.CommandContext(ctx, exe, "-model", pin.ModelID, "-effort", string(pin.Effort), "-replace", prompt, "-jsonschema", answerSchema)
 		cmd.Dir = directory
-		cmd.Env = append(cmd.Environ(), "YAH_TOOLS=bash")
+		cmd.Env = append(cmd.Environ(), "YAH_BASH_ONLY=1")
 		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	}
 	cmd.Stdin = bytes.NewReader(request)

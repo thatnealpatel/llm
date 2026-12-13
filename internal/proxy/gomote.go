@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/gomote"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/gomote"
+	"patel.codes/llm/internal/security"
 )
 
 func (p *proxy) serveGomote(w http.ResponseWriter, r *http.Request) {

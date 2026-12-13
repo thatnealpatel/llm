@@ -11,8 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 func interruptedEvidence(t *testing.T, journal *store.Journal, history, wantHistory []llm.Message) completionAnomaly {

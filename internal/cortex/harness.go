@@ -6,16 +6,14 @@ import (
 	"strings"
 	"text/template"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/yfs"
 )
 
 var (
 	//go:embed templates/initial_context.md
 	initialContextRaw  string
-	initialContextTmpl = template.Must(template.New("initial_context").Option("missingkey=error").Funcs(template.FuncMap{
-		"shellQuote": func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" },
-	}).Parse(initialContextRaw))
+	initialContextTmpl = template.Must(template.New("initial_context").Option("missingkey=error").Parse(initialContextRaw))
 )
 
 type harnessContextData struct {

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
 )
 
 const mutationLogFile = "mutations.jsonl"

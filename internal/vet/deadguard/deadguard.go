@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/tools/go/types/typeutil"
 
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet/module"
 )
 
 // Run uses the module's direct calls to check parameter and

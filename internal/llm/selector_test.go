@@ -3,7 +3,7 @@ package llm
 import (
 	"testing"
 
-	"patel.codes/yah/internal/claude"
+	"patel.codes/llm/internal/claude"
 )
 
 func TestDispatchSelectorPins(t *testing.T) {

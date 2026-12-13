@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"patel.codes/retrieval"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var errTestLoad = errors.New("test load error")
@@ -23,11 +23,17 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+func fixtureRetrievalConfig(wikiDir, root string, limit int) *RetrievalConfig {
+	c := new(RetrievalConfig)
+	c.Wiki.CacheDir, c.Wiki.MaxResults = wikiDir, limit
+	c.Oeis.CacheDir, c.Oeis.SearchCap = root, limit
+	c.Erdos.CacheDir, c.Erdos.MaxMatches = root, limit
+	return c
+}
+
 func TestPresentDatasetsWithConfig(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("WIKI_CACHE_DIR", filepath.Join(root, "wiki"))
-	t.Setenv("OEIS_CACHE_DIR", root)
-	t.Setenv("ERDOS_CACHE_DIR", root)
+	config := fixtureRetrievalConfig(filepath.Join(root, "wiki"), root, 10)
 	for name, text := range map[string]string{
 		"oeisdata.git/seq/A000/A000001.seq":    "%N A000001 Natural numbers\n%S A000001 1,2,3,4,5\n",
 		"erdosproblems.git/data/problems.yaml": "- number: '1'\n  comments: Natural numbers\n",
@@ -40,7 +46,7 @@ func TestPresentDatasetsWithConfig(t *testing.T) {
 			t.Fatalf("write fixture: %v", err)
 		}
 	}
-	s := NewStores(discardLogger(), 10, 10, 10)
+	s := NewStores(discardLogger(), config)
 	for _, status := range s.PluginStatuses() {
 		if status.Name == "wikipedia" {
 			if got, want := errors.Is(status.Err, os.ErrNotExist), true; got != want {
@@ -66,10 +72,8 @@ func TestPresentDatasetsWithConfig(t *testing.T) {
 
 func TestMissingDatasets(t *testing.T) {
 	root := t.TempDir()
-	for _, key := range []string{"WIKI_CACHE_DIR", "OEIS_CACHE_DIR", "ERDOS_CACHE_DIR"} {
-		t.Setenv(key, filepath.Join(root, key))
-	}
-	s := NewStores(discardLogger(), 10, 10, 10)
+	config := fixtureRetrievalConfig(filepath.Join(root, "wiki"), root, 10)
+	s := NewStores(discardLogger(), config)
 	for _, status := range s.PluginStatuses() {
 		if got, want := errors.Is(status.Err, os.ErrNotExist), true; got != want {
 			t.Errorf("%s missing = %t, want %t: %v", status.Name, got, want, status.Err)
@@ -293,5 +297,39 @@ func TestWikipediaDumpFailures(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestConfiguredRetrievalCaps(t *testing.T) {
+	_, dump := newWikiFixture(t)
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"oeisdata.git/seq/A000/A000001.seq":    "%N A000001 Natural numbers\n%S A000001 1,2,3,4,5\n",
+		"oeisdata.git/seq/A000/A000002.seq":    "%N A000002 Natural numbers again\n%S A000002 1,2,3,4,5\n",
+		"erdosproblems.git/data/problems.yaml": "- number: '1'\n  comments: Natural numbers\n- number: '2'\n  comments: Natural numbers again\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cap := range []int{1, 2} {
+		s := NewStores(discardLogger(), fixtureRetrievalConfig(filepath.Dir(dump), root, cap))
+		for _, status := range s.PluginStatuses() {
+			if status.Err != nil {
+				t.Fatalf("%s load: %v", status.Name, status.Err)
+			}
+		}
+		wiki := s.Wiki.Search("Alpha Redirector")
+		oeis := s.Oeis.Search("Natural")
+		erdos := s.Erdos.Search("Natural")
+		for name, got := range map[string]int{"wiki": len(wiki.Matches), "oeis": len(oeis.Matches), "erdos": len(erdos.Matches)} {
+			if got != cap {
+				t.Errorf("%s matches = %d, want configured cap %d", name, got, cap)
+			}
+		}
 	}
 }

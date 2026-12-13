@@ -6,8 +6,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/llm"
 )
 
 func (m *model) enterEffortPicker() bool {

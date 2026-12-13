@@ -13,8 +13,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const claudeQuotaRefreshInterval = 10 * time.Second

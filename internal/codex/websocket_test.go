@@ -1,11 +1,13 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,8 +20,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
 )
 
 func wsEvent(typ, data string) string {
@@ -653,6 +655,49 @@ func TestWebSocketStatusErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWebSocketStatuslessErrorDiagnostics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := &wsFake{t: t, respond: func(ctx context.Context, conn *websocket.Conn, _ int, _ wireRequest) bool {
+			return send(ctx, conn,
+				wsEvent(eventCreated, `{"response":{"id":"resp_blocked"}}`),
+				wsEvent("response.frobnicate", `{"whatever":true}`),
+				wsEvent(eventError, `{"error":{"code":"invalid_request_error","message":"Request blocked.","request_id":"req_1"}}`),
+			)
+		}}
+		c := newWSClient(t, httptest.NewTestServer(t, fake))
+		var log bytes.Buffer
+		c.logger = slog.New(slog.NewJSONHandler(&log, nil))
+		if _, err := c.Complete(t.Context(), userRequest("hi")); err == nil {
+			t.Fatalf("Complete: got nil error, want blocked failure")
+		}
+		var record struct {
+			Msg           string   `json:"msg"`
+			ResponseID    string   `json:"response_id"`
+			TerminalEvent string   `json:"terminal_event"`
+			OtherEvents   []string `json:"other_events"`
+			ErrorFields   []string `json:"error_fields"`
+		}
+		if err := json.Unmarshal(log.Bytes(), &record); err != nil {
+			t.Fatalf("decode log %q: %v", log.String(), err)
+		}
+		if got, want := record.Msg, "codex: stream parse"; got != want {
+			t.Errorf("log message = %q, want %q", got, want)
+		}
+		if got, want := record.ResponseID, "resp_blocked"; got != want {
+			t.Errorf("response id = %q, want %q", got, want)
+		}
+		if got, want := record.TerminalEvent, eventError; got != want {
+			t.Errorf("terminal event = %q, want %q", got, want)
+		}
+		if got, want := record.OtherEvents, []string{"response.frobnicate", eventError}; !slices.Equal(got, want) {
+			t.Errorf("other events = %q, want %q", got, want)
+		}
+		if got, want := record.ErrorFields, []string{"code", "message", "request_id"}; !slices.Equal(got, want) {
+			t.Errorf("error fields = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestWebSocketUnauthorizedUpgrade(t *testing.T) {

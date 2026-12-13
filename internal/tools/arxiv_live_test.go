@@ -16,7 +16,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestArxivPlainTex(t *testing.T) {

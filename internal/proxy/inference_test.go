@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +14,15 @@ func newTestInferenceJournal(t *testing.T) *inferenceJournal {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	logger := slog.New(slog.DiscardHandler)
-	return &inferenceJournal{logger: logger, publisher: &generationPublisher{
-		endpoint: generationEndpoint("supermarket"),
-		client:   server.Client(),
-		logger:   logger,
-	}}
+	return &inferenceJournal{
+		traffic: new(inferenceTraffic),
+		logger:  logger,
+		publisher: &generationPublisher{
+			endpoint: generationEndpoint("supermarket"),
+			client:   server.Client(),
+			logger:   logger,
+		},
+	}
 }
 
 func TestStatusRecorderImplicitOK(t *testing.T) {
@@ -49,6 +54,34 @@ func TestIsOutputEventAnt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isOutputEvent(tc.event, []byte(`{"type":"`+tc.event+`"}`), "ant"); got != tc.want {
 				t.Errorf("output = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInferenceDeriveOutcome(t *testing.T) {
+	finalError := inferenceAttempt{UUID: "final", Status: http.StatusOK, Disposition: dispositionFinal, Error: "invalid_request_error"}
+	supersededError := inferenceAttempt{UUID: "superseded", Disposition: dispositionSuperseded, Error: codexOverloadErrorCode}
+	for _, tt := range []struct {
+		name     string
+		status   int
+		attempts []inferenceAttempt
+		relayErr error
+		want     inferenceOutcome
+	}{
+		{name: "FinalClassifiedError", status: http.StatusOK, attempts: []inferenceAttempt{finalError}, want: outcomeUpstreamError},
+		{name: "ExhaustedOverload", status: http.StatusOK, attempts: []inferenceAttempt{{UUID: "final", Status: http.StatusOK, Disposition: dispositionFinal, Error: codexOverloadErrorCode}}, want: outcomeUpstreamError},
+		{name: "SuccessAfterSupersededError", status: http.StatusOK, attempts: []inferenceAttempt{supersededError, {UUID: "success", Disposition: dispositionFinal}}, want: outcomeOK},
+		{name: "SupersededOnly", status: http.StatusOK, attempts: []inferenceAttempt{supersededError}, want: outcomeOK},
+		{name: "RelayErrorPrecedence", status: http.StatusOK, attempts: []inferenceAttempt{finalError}, relayErr: errors.New("relay failed"), want: outcomeRelayError},
+		{name: "CancellationPrecedence", status: 0, attempts: []inferenceAttempt{finalError}, want: outcomeCanceled},
+		{name: "NoAttempts", status: http.StatusOK, want: outcomeRejected},
+		{name: "HTTPError", status: http.StatusBadGateway, attempts: []inferenceAttempt{{UUID: "final", Disposition: dispositionFinal}}, want: outcomeUpstreamError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			obs := inferenceObs{attempts: tt.attempts, relayErr: tt.relayErr}
+			if got := obs.deriveOutcome(tt.status); got != tt.want {
+				t.Errorf("outcome = %q, want %q", got, tt.want)
 			}
 		})
 	}

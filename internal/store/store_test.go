@@ -16,9 +16,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
 )
 
 const (
@@ -2707,7 +2707,7 @@ func TestMessageCommitsUseStoreClock(t *testing.T) {
 }
 
 func TestModelResolutionClearsCompactionOverride(t *testing.T) {
-	model := *llm.CodexLuna
+	model := *llm.CodexGPT56Luna
 	model.URI = "http://model"
 	journals, err := NewStore(t.TempDir())
 	if err != nil {

@@ -3,13 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json/jsontext"
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestWorkTreeRecursiveScopes(t *testing.T) {
@@ -44,8 +42,9 @@ func TestWorkTreeRecursiveScopes(t *testing.T) {
 				cancelled := make(chan string, 3)
 				cancelRelease := make(chan struct{})
 				completeRelease := make(chan struct{})
-				worker := newLaneTool("hold", true, func(ctx context.Context, input jsontext.Value) tools.Result {
-					name := strings.Trim(string(input), `"`)
+				worker := newLaneTool(tools.BashName, func(ctx context.Context, input jsontext.Value) tools.Result {
+					cmd, _ := tools.ParseBash(input)
+					name := cmd.Command
 					select {
 					case <-ctx.Done():
 						cancelled <- name
@@ -56,19 +55,13 @@ func TestWorkTreeRecursiveScopes(t *testing.T) {
 					}
 				})
 				root := startLaneAgent(t, Params{
-					Tools: []tools.Tool{worker},
+					Tools: []tools.Tool{worker, tools.TaskTool()},
 					ID:    "root",
 				})
-				child := admitLaneChild(t, root.agent, "child", []tools.Tool{worker}, nil)
-				grandchild := admitLaneChild(t, child.agent, "grandchild", []tools.Tool{worker}, nil)
+				child := admitLaneChild(t, root.agent, "child", []tools.Tool{worker, tools.TaskTool()}, nil)
+				grandchild := admitLaneChild(t, child.agent, "grandchild", []tools.Tool{worker, tools.TaskTool()}, nil)
 				for _, owner := range []*Agent{root.agent, child.agent, grandchild.agent} {
-					input := jsontext.Value(fmt.Sprintf("%q", owner.id))
-					if response := laneTask(t, owner, tools.TaskRequest{
-						Op:    "start",
-						Tool:  "hold",
-						Slug:  "work",
-						Input: input,
-					}); response.Error != nil {
+					if response := laneBash(t, owner, "work", owner.id, nil); response.Error != nil {
 						t.Fatalf("start task for %q: %v", owner.id, response.Error)
 					}
 				}
@@ -127,8 +120,9 @@ func TestWorkTreeIdentityTargetsExactOwnerAndCall(t *testing.T) {
 		cancelled := make(chan string, 2)
 		started := make(chan string, 2)
 		release := make(chan struct{})
-		worker := newLaneTool("target", true, func(ctx context.Context, input jsontext.Value) tools.Result {
-			name := strings.Trim(string(input), `"`)
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, input jsontext.Value) tools.Result {
+			cmd, _ := tools.ParseBash(input)
+			name := cmd.Command
 			started <- name
 			select {
 			case <-ctx.Done():
@@ -141,25 +135,13 @@ func TestWorkTreeIdentityTargetsExactOwnerAndCall(t *testing.T) {
 		})
 		root := startLaneAgent(t, Params{ID: "root"})
 		firstEvents, secondEvents := make(chan Event, 4), make(chan Event, 4)
-		first := admitLaneChild(t, root.agent, "first", []tools.Tool{worker}, func(event Event) { firstEvents <- event })
-		second := admitLaneChild(t, root.agent, "second", []tools.Tool{worker}, func(event Event) { secondEvents <- event })
+		first := admitLaneChild(t, root.agent, "first", []tools.Tool{worker, tools.TaskTool()}, func(event Event) { firstEvents <- event })
+		second := admitLaneChild(t, root.agent, "second", []tools.Tool{worker, tools.TaskTool()}, func(event Event) { secondEvents <- event })
 		noTimeout := 0
-		if response := laneTask(t, first.agent, tools.TaskRequest{
-			Op:             "start",
-			Tool:           "target",
-			Slug:           "same",
-			Input:          jsontext.Value(`"first"`),
-			TimeoutSeconds: &noTimeout,
-		}); response.Error != nil {
+		if response := laneBash(t, first.agent, "same", "first", &noTimeout); response.Error != nil {
 			t.Fatalf("start first task: %v", response.Error)
 		}
-		if response := laneTask(t, second.agent, tools.TaskRequest{
-			Op:             "start",
-			Tool:           "target",
-			Slug:           "same",
-			Input:          jsontext.Value(`"second"`),
-			TimeoutSeconds: &noTimeout,
-		}); response.Error != nil {
+		if response := laneBash(t, second.agent, "same", "second", &noTimeout); response.Error != nil {
 			t.Fatalf("start second task: %v", response.Error)
 		}
 		firstStart, secondStart := <-firstEvents, <-secondEvents

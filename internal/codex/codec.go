@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 var functionCallIDPattern = regexp.MustCompile(`^fc[a-zA-Z0-9_-]*$`)

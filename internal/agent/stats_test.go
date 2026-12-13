@@ -8,8 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestTrackerRingWraps(t *testing.T) {

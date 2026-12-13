@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/security"
 	"tailscale.com/client/local"
 )
 

@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"time"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 // Thinking is the Messages API thinking

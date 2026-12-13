@@ -34,7 +34,6 @@ func policyProject(home, project string) (ProjectLocation, error) {
 	}
 	if mapped, remote := mappedProject(s.Policy, name); mapped != "" {
 		location.Directory = filepath.Join(home, mapped)
-		location.HistoryStore = workspaceStore(home, location.Directory)
 		location.GerritProject = remote
 		return location, nil
 	}
@@ -61,6 +60,21 @@ func policyProject(home, project string) (ProjectLocation, error) {
 		}
 	}
 	return location, nil
+}
+
+func projectRoot(project string) (string, error) {
+	for dir := project; ; dir = filepath.Dir(dir) {
+		for _, marker := range []string{".jj", ".git"} {
+			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+				return dir, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
+		if filepath.Dir(dir) == dir {
+			return project, nil
+		}
+	}
 }
 
 func backingRepo(project string) (string, error) {

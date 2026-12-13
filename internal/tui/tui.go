@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,13 +42,13 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func requestRuntimeStatus(ctx context.Context, a *agent.Agent) (agent.RuntimeStatus, error) {
@@ -331,13 +332,16 @@ func (s *Session) Terminate() {
 	s.lifecycle.closeAdmission()
 }
 
+func (s *Session) Directory() string { return shortenHome(s.initial.cwd) }
+
 // Working reports whether the session has foreground work in flight.
 func (s *Session) Working() bool { return s.lifecycle.working.Load() }
 
 // Live is the reducer state that the journal does not hold.
 type Live struct {
-	BTWPending bool
 	Response   string
+	BugPending bool
+	BTWPending bool
 	Queued     []string
 	// Notice is the progress of a cancellation.
 	Notice string
@@ -550,6 +554,15 @@ func (s *Session) run(ctx context.Context) (*ForkRequest, string, error) {
 // Submit admits text to the session reducer without waiting for
 // inference.
 func (s *Session) Submit(ctx context.Context, text string) SubmitKind {
+	return s.submit(ctx, submission{source: submitBrowser, text: text})
+}
+
+// SubmitFeedback admits an explicit browser send to the open feedback form.
+func (s *Session) SubmitFeedback(ctx context.Context, text string) SubmitKind {
+	return s.submit(ctx, submission{source: submitBrowserFeedback, text: text})
+}
+
+func (s *Session) submit(ctx context.Context, in submission) SubmitKind {
 	if ctx.Err() != nil {
 		return SubmitCanceled
 	}
@@ -566,11 +579,7 @@ func (s *Session) Submit(ctx context.Context, text string) SubmitKind {
 
 	ack := make(chan SubmitKind, 1)
 	state := new(atomic.Uint32)
-	message := submitMsg{
-		text:  text,
-		ack:   ack,
-		state: state,
-	}
+	message := submitMsg{submission: in, ack: ack, state: state}
 	delivered := make(chan struct{})
 	go func() {
 		s.program.Send(message)
@@ -873,6 +882,7 @@ type submitSource uint8
 const (
 	submitTerminal submitSource = iota + 1
 	submitBrowser
+	submitBrowserFeedback
 )
 
 type submission struct {
@@ -887,9 +897,9 @@ const (
 )
 
 type submitMsg struct {
-	text  string
-	ack   chan<- SubmitKind
-	state *atomic.Uint32
+	submission submission
+	ack        chan<- SubmitKind
+	state      *atomic.Uint32
 }
 
 type (
@@ -1511,6 +1521,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) live() *Live {
 	live := &Live{
 		Response:   m.liveResponse,
+		BugPending: m.bugPending,
 		BTWPending: m.btwPending,
 	}
 	for _, item := range m.queuedMessages {
@@ -1834,7 +1845,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				msg.ack <- SubmitCanceled
 				return m, nil
 			}
-			next, cmd, result = m.reduceSubmission(submission{source: submitBrowser, text: msg.text})
+			next, cmd, result = m.reduceSubmission(msg.submission)
 		}
 		msg.ack <- result
 		return next, cmd
@@ -2309,19 +2320,22 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ev.TaskSlug != "" {
 			return m, tea.Batch(flush, m.listen(), taskTick)
 		}
-		if ev.Phase == agent.ToolStart && ev.AgentID == "" {
-			disp := m.tools[ev.Name]
-			verb := disp.Verb
-			if verb == "" {
-				verb = strings.TrimPrefix(ev.Name, tools.NamePrefix)
-			}
-			m.liveTool = &toolBlock{verb: verb, detail: ev.Detail}
-			return m, tea.Batch(flush, m.listen())
+		if ev.AgentID != "" {
+			return m, m.listen()
 		}
-		if ev.Phase == agent.ToolDone && ev.AgentID == "" {
+		display := m.tools[ev.Name]
+		if ev.Unregistered {
+			display = tools.Display{Verb: unregisteredToolLabel(ev.Name)}
+		} else if display.Verb == "" {
+			display.Verb = strings.TrimPrefix(ev.Name, tools.NamePrefix)
+		}
+		switch ev.Phase {
+		case agent.ToolStart:
+			m.liveTool = &toolBlock{verb: display.Verb, detail: ev.Detail}
+			return m, tea.Batch(flush, m.listen())
+		case agent.ToolDone:
 			m.liveTool = nil
 			cmds := []tea.Cmd{m.listen()}
-			display := m.tools[ev.Name]
 			if ev.SubagentRecursive != nil {
 				display.Formatter = tools.SubagentFormatter{Recursive: ev.SubagentRecursive}
 			}
@@ -2503,13 +2517,16 @@ func (m model) reduceSubmission(in submission) (model, tea.Cmd, SubmitKind) {
 	if m.btwResult != nil {
 		return m, nil, SubmitModalBusy
 	}
-	if in.source != submitTerminal && m.overlay != overlayNone {
-		if in.source != submitBrowser || m.overlay != overlayFeedback {
+	if in.source == submitBrowserFeedback {
+		if m.overlay != overlayFeedback {
 			return m, nil, SubmitModalBusy
 		}
 		m.feedbackInput.SetValue(text)
 		cmd, _ := m.updateFeedback(tea.KeyMsg{Type: tea.KeyEnter})
 		return m, cmd, SubmitCommand
+	}
+	if in.source != submitTerminal && m.overlay != overlayNone {
+		return m, nil, SubmitModalBusy
 	}
 	privateInput := strings.TrimLeftFunc(in.text, unicode.IsSpace)
 	if in.source == submitTerminal {
@@ -3135,11 +3152,11 @@ func shortenHome(p string) string {
 	return p
 }
 
+func unregisteredToolLabel(name string) string {
+	return "unregistered tool: " + strconv.Quote(name)
+}
+
 func completedToolBlock(ev agent.ToolEvent, display tools.Display) toolBlock {
-	verb := display.Verb
-	if verb == "" {
-		verb = strings.TrimPrefix(ev.Name, tools.NamePrefix)
-	}
 	detail := ev.Detail
 	isError := ev.Terminal.Outcome != agent.OutcomeOK
 	if display.Formatter != nil {
@@ -3152,7 +3169,7 @@ func completedToolBlock(ev agent.ToolEvent, display tools.Display) toolBlock {
 		}
 	}
 	return toolBlock{
-		verb:    verb,
+		verb:    display.Verb,
 		detail:  detail,
 		isError: isError,
 	}

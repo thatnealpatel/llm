@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/store"
 )
 
 const chatTimeout = 30 * time.Second

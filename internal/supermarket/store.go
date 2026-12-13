@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var (

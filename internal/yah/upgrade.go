@@ -21,12 +21,12 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	modzip "golang.org/x/mod/zip"
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/mirror"
-	"patel.codes/yah/internal/proxy"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yahd"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/mirror"
+	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yahd"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
 )
@@ -38,6 +38,8 @@ var (
 	ErrUpgradeConflict = errors.New("host is upgrading another version")
 	errNotTriggered    = errors.New("not triggered")
 )
+
+const upgradeRequestTimeout = 30 * time.Second
 
 type upgradeClient struct {
 	http      *http.Client
@@ -311,72 +313,84 @@ func (c *upgradeClient) announceUpgrade(ctx context.Context, hosts []upgradeHost
 	pending.Wait()
 }
 
+func (c *upgradeClient) startUpgrade(ctx context.Context, host upgradeHost, version string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, upgradeRequestTimeout)
+	defer cancel()
+	body, err := json.Marshal(yahd.UpgradeRequest{Version: version})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host.endpoint(security.YahdPort)+"/upgrade", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("%w: %w", errNotTriggered, context.Cause(ctx))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("%w: admission request: %w", ErrOutcomeUnknown, err)
+	}
+	var op yahd.Operation
+	decodeErr := json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 64<<10), &op)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return "", ErrUpgradeConflict
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		return "", fmt.Errorf("%w: admission HTTP %d", ErrOutcomeUnknown, resp.StatusCode)
+	}
+	if decodeErr != nil || op.ID == "" || op.Target != version {
+		return "", fmt.Errorf("%w: invalid admission response", ErrOutcomeUnknown)
+	}
+	return op.ID, nil
+}
+
 func (c *upgradeClient) upgradeHost(ctx context.Context, host upgradeHost, version string) error {
 	if host.address == "" {
 		return fmt.Errorf("%w: no tailnet address", errNotTriggered)
 	}
 	ctx, cancel := context.WithTimeout(ctx, yahd.UpgradeTimeout+2*time.Minute)
 	defer cancel()
-	body, err := json.Marshal(yahd.UpgradeRequest{Version: version})
+	id, err := c.startUpgrade(ctx, host, version)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host.endpoint(security.YahdPort)+"/upgrade", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%w: %w", errNotTriggered, context.Cause(ctx))
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: admission request: %w", ErrOutcomeUnknown, err)
-	}
-	var op yahd.Operation
-	decodeErr := json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 64<<10), &op)
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
-		return ErrUpgradeConflict
-	}
-	if resp.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("%w: admission HTTP %d", ErrOutcomeUnknown, resp.StatusCode)
-	}
-	if decodeErr != nil || op.ID == "" || op.Target != version {
-		return fmt.Errorf("%w: invalid admission response", ErrOutcomeUnknown)
-	}
-	id := op.ID
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var lastErr error
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, host.endpoint(security.YahdPort)+"/status", nil)
+		pollCtx, stop := context.WithTimeout(ctx, upgradeRequestTimeout)
+		req, err := http.NewRequestWithContext(pollCtx, http.MethodGet, host.endpoint(security.YahdPort)+"/status", nil)
 		if err != nil {
+			stop()
 			return err
 		}
+		var status yahd.Status
 		resp, err := c.http.Do(req)
 		lastErr = err
 		if err == nil {
-			var status yahd.Status
 			lastErr = json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 1<<20), &status)
 			resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				lastErr = fmt.Errorf("status HTTP %d", resp.StatusCode)
 			}
-			if lastErr == nil {
-				op := status.Operation
-				if op == nil || op.ID != id || op.Target != version {
-					return fmt.Errorf("%w: operation %s no longer available (daemon restarted or latest operation replaced)", ErrOutcomeUnknown, id)
-				}
-				switch op.State {
-				case "succeeded":
-					return nil
-				case "failed":
-					return fmt.Errorf("%w: operation %s: %s", ErrUpgradeFailed, id, op.Error)
-				case "running":
-				default:
-					return fmt.Errorf("%w: operation %s invalid state %q", ErrOutcomeUnknown, id, op.State)
-				}
+		}
+		stop()
+		if lastErr == nil {
+			op := status.Operation
+			if op == nil || op.ID != id || op.Target != version {
+				return fmt.Errorf("%w: operation %s no longer available (daemon restarted or latest operation replaced)", ErrOutcomeUnknown, id)
+			}
+			switch op.State {
+			case "succeeded":
+				return nil
+			case "failed":
+				return fmt.Errorf("%w: operation %s: %s", ErrUpgradeFailed, id, op.Error)
+			case "running":
+			default:
+				return fmt.Errorf("%w: operation %s invalid state %q", ErrOutcomeUnknown, id, op.State)
 			}
 		}
 		select {
@@ -399,12 +413,12 @@ func Upgrade(ctx context.Context, args []string) error {
 
 func newUpgradeClient() *upgradeClient {
 	return &upgradeClient{
-		http:      &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		http:      &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		tailscale: new(local.Client), output: os.Stderr,
 	}
 }
 
-const yahModulePath = "patel.codes/yah"
+const yahModulePath = "patel.codes/llm"
 
 type releaseInfo struct {
 	Version string    `json:"Version"`
@@ -490,6 +504,8 @@ func (c *upgradeClient) publish(ctx context.Context, endpoint, version string, p
 		return fmt.Errorf("push release tag: %w", err)
 	}
 	progress.update("uploading release %s", version)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -605,12 +621,15 @@ func availableRelease(ctx context.Context, client *http.Client, base, version st
 		if suffix == ".zip" {
 			method = http.MethodHead
 		}
-		req, err := http.NewRequestWithContext(ctx, method, root+version+suffix, nil)
+		checkCtx, cancel := context.WithTimeout(ctx, upgradeRequestTimeout)
+		req, err := http.NewRequestWithContext(checkCtx, method, root+version+suffix, nil)
 		if err != nil {
+			cancel()
 			return false, err
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			cancel()
 			return false, fmt.Errorf("%w: %w", errRemoteRelease, err)
 		}
 		var data []byte
@@ -618,6 +637,7 @@ func availableRelease(ctx context.Context, client *http.Client, base, version st
 			data, err = security.ReadAllLimited(resp.Body, 1<<20)
 		}
 		resp.Body.Close()
+		cancel()
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", errRemoteRelease, err)
 		}
@@ -644,6 +664,8 @@ func availableRelease(ctx context.Context, client *http.Client, base, version st
 			}
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, upgradeRequestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"list", nil)
 	if err != nil {
 		return false, err

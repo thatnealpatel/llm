@@ -10,19 +10,19 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestToolBlockTaskSummary(t *testing.T) {
 	display := displayFor(t, tools.TaskTool())
 	card := completedToolBlock(agent.ToolEvent{
 		Name:     tools.TaskName,
-		Input:    jsontext.Value(`{"op":"start","slug":"build","tool":"tool_go"}`),
+		Input:    jsontext.Value(`{"op":"tail","target":"build"}`),
 		Terminal: agent.Terminal{Outcome: agent.OutcomeOK},
 	}, display)
-	if got, want := ansi.Strip(card.render(120)), "  & start build tool_go"; got != want {
+	if got, want := ansi.Strip(card.render(120)), "  & tail build"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

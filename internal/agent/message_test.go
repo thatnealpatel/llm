@@ -11,9 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 func steeringBlock(source, header, body string) string {
@@ -22,11 +22,11 @@ func steeringBlock(source, header, body string) string {
 
 func TestMessageToolInvocationSteersTarget(t *testing.T) {
 	t.Parallel()
-	messageTool := tools.MessageTool()
+	messageTool := tools.TaskTool()
 	call := llm.ToolCall{
 		ID:    "message",
 		Name:  messageTool.Definition().Name,
-		Input: jsontext.Value(`{"target":"worker","body":"focus on the failing test"}`),
+		Input: jsontext.Value(`{"op":"message","target":"worker","body":"focus on the failing test"}`),
 	}
 	provider := &fakeProvider{responses: []*llm.Response{
 		{ToolCalls: []llm.ToolCall{call}, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}},
@@ -139,7 +139,7 @@ func admitMessageChild(t *testing.T, parent *Agent, id, slug string) *messageChi
 		Inference:  testInference(testModel, "child"),
 		Models:     testModels(t),
 		Catalog:    stubCatalog(),
-		Tools:      []tools.Tool{tools.MessageTool()},
+		Tools:      []tools.Tool{tools.TaskTool()},
 		ID:         id,
 		Slug:       slug,
 		Parent:     parent,
@@ -245,12 +245,12 @@ func TestMessageChildReportsBatchWithSenderIdentity(t *testing.T) {
 		first.provider.responses = []*llm.Response{textResp("steering received")}
 
 		firstExecutor := newToolExecutor(first.agent, first.agent.newTurnInput())
-		_, firstResult, _ := firstExecutor.runTool(t.Context(), toolRequest{Tool: tools.MessageName, Input: jsontext.Value(`{"target":"parent","body":"first report\nwith details"}`)})
+		_, firstResult, _ := firstExecutor.runTool(t.Context(), toolRequest{Tool: tools.TaskName, Input: jsontext.Value(`{"op":"message","target":"parent","body":"first report\nwith details"}`)})
 		if firstResult.Error != nil {
 			t.Fatalf("first report: %v", firstResult.Error)
 		}
 		secondExecutor := newToolExecutor(second.agent, second.agent.newTurnInput())
-		_, secondResult, _ := secondExecutor.runTool(t.Context(), toolRequest{Tool: tools.MessageName, Input: jsontext.Value(`{"target":"parent","body":"second report"}`)})
+		_, secondResult, _ := secondExecutor.runTool(t.Context(), toolRequest{Tool: tools.TaskName, Input: jsontext.Value(`{"op":"message","target":"parent","body":"second report"}`)})
 		if secondResult.Error != nil {
 			t.Fatalf("second report: %v", secondResult.Error)
 		}
@@ -268,7 +268,7 @@ func TestMessageChildReportsBatchWithSenderIdentity(t *testing.T) {
 		}
 
 		parentExecutor := newToolExecutor(parent.agent, parent.agent.newTurnInput())
-		_, steeringResult, _ := parentExecutor.runTool(t.Context(), toolRequest{Tool: tools.MessageName, Input: jsontext.Value(`{"target":"worker","body":"follow up"}`)})
+		_, steeringResult, _ := parentExecutor.runTool(t.Context(), toolRequest{Tool: tools.TaskName, Input: jsontext.Value(`{"op":"message","target":"worker","body":"follow up"}`)})
 		if steeringResult.Error != nil {
 			t.Fatalf("nested parent steering: %v", steeringResult.Error)
 		}
@@ -291,8 +291,8 @@ func TestMessageChildCannotSendFeedback(t *testing.T) {
 		defer child.close(t)
 		executor := newToolExecutor(child.agent, child.agent.newTurnInput())
 		_, result, _ := executor.runTool(t.Context(), toolRequest{
-			Tool:  tools.MessageName,
-			Input: jsontext.Value(`{"target":"yah:feedback","body":"bypass parent"}`),
+			Tool:  tools.TaskName,
+			Input: jsontext.Value(`{"op":"message","target":"yah:feedback","body":"bypass parent"}`),
 		})
 		if !errors.Is(result.Error, errFeedbackAccess) {
 			t.Errorf("feedback error = %v, want %v", result.Error, errFeedbackAccess)

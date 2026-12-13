@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/packages"
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet/module"
 )
 
 func TestReferences(t *testing.T) {
@@ -186,12 +186,12 @@ func TestPackageVariants(t *testing.T) {
  import "example/a"
  var _ = a.Match
 `}, ordinary)
-	self := check(t, "patel.codes/yah/internal/vet/fixture", map[string]string{"self.go": `package fixture
+	self := check(t, "patel.codes/llm/internal/vet/fixture", map[string]string{"self.go": `package fixture
  type T int
  const Ignored T = 1
  func f(x T) { _ = x == Ignored }
 `})
-	yet := check(t, "patel.codes/yah/cmd/yet", map[string]string{"yet.go": `package main
+	yet := check(t, "patel.codes/llm/cmd/yet", map[string]string{"yet.go": `package main
  type T int
  const Ignored T = 1
  func f(x T) { _ = x == Ignored }

@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"patel.codes/yah/internal/mirror"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/mirror"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 

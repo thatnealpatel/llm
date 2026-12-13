@@ -18,10 +18,10 @@ import (
 	"strings"
 	"unicode"
 
-	"patel.codes/yah/internal/ratelimit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/ratelimit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yetwork"
 )
 
 var errTarPathEscapes = errors.New("tar entry escapes output directory")
@@ -58,7 +58,6 @@ func ArxivTool(sessionID string, lim *ratelimit.Limiter, httpClient *http.Client
 		Name:        ArxivName,
 		Description: arxivDescription,
 		Schema:      arxivSchema,
-		Background:  true,
 		Verb:        "arxiv",
 		Formatter:   arxivFormatter{},
 	}, func(ctx context.Context, input jsontext.Value) Result {

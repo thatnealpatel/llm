@@ -65,7 +65,7 @@ func production(t *testing.T) {
  if true { t.Fatalf("got %v, want %v", 1, 2) }
 }
 `,
-		"patel.codes/yah/internal/vet/fixture/assertions_test.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/assertions_test.go": `package fixture
 import "testing"
 func TestSelf(t *testing.T) {
  if true { t.Fatalf("got %v, want %v", 1, 2) }
@@ -76,5 +76,5 @@ func TestSelf(t *testing.T) {
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/llm/internal/vet/fixture")
 }

@@ -1,6 +1,5 @@
 {{define "tool_arxiv"}}
-### `tool_arxiv`: Fetch arXiv pre-prints and papers
+### `tool_arxiv`
 
-When you have an arXiv ID, use it to get the paper itself. Read the
-extracted TeX for the exact equations, definitions, and hypotheses.
+Use known arXiv IDs to check exact definitions and equations in the TeX.
 {{end}}

@@ -30,23 +30,13 @@ without relying on earlier commentary.
 {{end}}
 {{if not .Headless}}
 If the harness or hosts in the yetwork fail or
-behave strangely for any reason, use `yogs` to
+behave strangely for any reason, use `yah logs` to
 gather more information. Start with a narrow recent
 query instead of an expensive broad query. For example,
 search for `timeout` in only the last 10 minutes:
 
 ```shell
-yogs query 'timeout' -after "$(($(date +%s%3N) - 10 * 60 * 1000))"
-```
-
-If `yogs` is not in `$PATH`, then ask the
-USER for their proxy's name:
-
-```shell
-GOPROXY=http://$USERNAME-proxy:9001/mod,https://proxy.golang.org \
-GOINSECURE=$USERNAME-proxy:9001 \
-GONOSUMDB=patel.codes/yah \
-go install patel.codes/yah/cmd/yogs@latest
+yah logs query 'timeout' -after "$(($(date +%s%3N) - 10 * 60 * 1000))"
 ```
 {{end}}
 {{end}}

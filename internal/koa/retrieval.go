@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func (k *koa) retrieve(ctx context.Context, noun, path, subcommand string, args []string) error {

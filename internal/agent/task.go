@@ -15,16 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 var (
 	errInvalidOpenAlexMetadata = errors.New("invalid OpenAlex metadata")
-	errNotTaskable             = errors.New("tool is not taskable")
 	errNoTask                  = errors.New("no such task")
 	errNoCancellableWork       = errors.New("no live cancellable task or subagent")
 	errTaskLimit               = errors.New("task limit reached")
@@ -32,7 +31,6 @@ var (
 )
 
 const (
-	defaultTaskTimeout       = 15 * time.Minute
 	taskBreadthCap           = 32
 	taskRingCap              = 1024
 	taskRingByteCap          = 64 << 10
@@ -48,13 +46,10 @@ const (
 )
 
 type toolCall struct {
-	id       string
-	agentID  string
-	slug     string
-	name     string
-	input    jsontext.Value
+	id string
+	toolRequest
 	started  time.Time
-	timeout  time.Duration
+	bash     tools.BashCommand
 	progress func(string)
 }
 
@@ -137,34 +132,12 @@ func invocationFromContext(ctx context.Context) turnInput {
 	return invocation
 }
 
-func newToolCall(agentID, slug, name string, input jsontext.Value, timeout time.Duration) toolCall {
+func newToolCall(request toolRequest) toolCall {
 	return toolCall{
-		id:      security.NewLowEntropyID(),
-		agentID: agentID,
-		slug:    slug,
-		name:    name,
-		input:   input,
-		started: time.Now(),
-		timeout: timeout,
+		id:          security.NewLowEntropyID(),
+		toolRequest: request,
+		started:     time.Now(),
 	}
-}
-
-func taskTimeout(seconds *int) time.Duration {
-	if seconds == nil {
-		return defaultTaskTimeout
-	}
-	if *seconds <= 0 {
-		return 0
-	}
-	return time.Duration(*seconds) * time.Second
-}
-
-func taskable(tool tools.Tool) bool {
-	definition := tool.Definition()
-	if definition.Terminal {
-		return false
-	}
-	return definition.Background
 }
 
 func (task *taskState) appendProgress(text string) string {
@@ -189,7 +162,6 @@ type toolRequest struct {
 	AgentID string
 	Tool    string
 	Input   jsontext.Value
-	Timeout time.Duration
 
 	MutModel   string
 	MutBackend string
@@ -208,7 +180,7 @@ func toolContext(base context.Context, timeout time.Duration) (context.Context, 
 	return timed, cancel, stopTimeout
 }
 
-func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelCauseFunc, stopTimeout context.CancelFunc, request toolRequest, call toolCall) {
+func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelCauseFunc, stopTimeout context.CancelFunc, call toolCall) {
 	defer cancel(nil)
 	defer stopTimeout()
 	call.progress = func(text string) {
@@ -232,7 +204,7 @@ func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelC
 	if runErr != nil && result.Error == nil {
 		result.Error = runErr
 	}
-	completed := e.completeToolCall(call, request, result, result.Error, run)
+	completed := e.completeToolCall(call, result, result.Error, run)
 	e.owner.inbox <- taskFinished{
 		id:        call.id,
 		completed: completed,
@@ -240,14 +212,14 @@ func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelC
 	}
 }
 
-func (e *toolExecutor) completeToolCall(call toolCall, request toolRequest, result tools.Result, runErr error, run context.Context) completedToolCall {
+func (e *toolExecutor) completeToolCall(call toolCall, result tools.Result, runErr error, run context.Context) completedToolCall {
 	terminal := classifyTerminal(context.Cause(run), runErr)
 	content := result.Output
 	var openAlexMetadata string
-	if request.Tool == tools.OpenAlexName && runErr == nil && result.Error == nil && run.Err() == nil {
+	if call.Tool == tools.OpenAlexName && runErr == nil && result.Error == nil && run.Err() == nil {
 		result.Output, openAlexMetadata = e.enrichOpenAlex(run, content)
 	}
-	resolved := e.findTool(request.Tool)
+	resolved := e.findTool(call.Tool)
 	if resolved == nil {
 		resolved = &registeredTool{spillThreshold: defaultSpillThreshold}
 	}
@@ -255,18 +227,18 @@ func (e *toolExecutor) completeToolCall(call toolCall, request toolRequest, resu
 		output, spillPath string
 		originalBytes     int
 	)
-	if request.Tool == tools.ReadName && errors.Is(result.Error, tools.ErrReadOutputTooLarge) {
+	if call.Tool == tools.ReadName && errors.Is(result.Error, tools.ErrReadOutputTooLarge) {
 		output = result.Output
 	} else {
-		output, spillPath, originalBytes = e.capToolOutput(request.Tool, resolved, result.Output)
+		output, spillPath, originalBytes = e.capToolOutput(call.Tool, resolved, result.Output)
 	}
 	if sanitized := strings.ToValidUTF8(output, "�"); sanitized != output {
-		slog.Warn("agent: tool output contained invalid UTF-8", "tool", request.Tool, "bytes", len(output))
+		slog.Warn("agent: tool output contained invalid UTF-8", "tool", call.Tool, "bytes", len(output))
 		output = sanitized
 	}
 	result.Output = output
 	if spillPath != "" {
-		if request.Tool == tools.OpenAlexName {
+		if call.Tool == tools.OpenAlexName {
 			result.Output += openAlexSpillNotice(content, openAlexMetadata)
 		} else {
 			result.Output += e.enrichSpill(run, content)
@@ -276,12 +248,12 @@ func (e *toolExecutor) completeToolCall(call toolCall, request toolRequest, resu
 	if mutation := result.Mutation; mutation != nil {
 		record := mutationRecord{
 			Time:          time.Now().UTC(),
-			Tool:          request.Tool,
-			Model:         request.MutModel,
-			Backend:       request.MutBackend,
-			Effort:        request.MutEffort,
-			CompletionSeq: request.MutCompSeq,
-			ToolCallSeq:   request.MutCallSeq,
+			Tool:          call.Tool,
+			Model:         call.MutModel,
+			Backend:       call.MutBackend,
+			Effort:        call.MutEffort,
+			CompletionSeq: call.MutCompSeq,
+			ToolCallSeq:   call.MutCallSeq,
 			Format:        mutation.Format,
 			EditCount:     mutation.EditCount,
 			SourceBytes:   mutation.SourceBytes,
@@ -289,7 +261,7 @@ func (e *toolExecutor) completeToolCall(call toolCall, request toolRequest, resu
 			Success:       mutation.Success,
 			FailReason:    mutation.FailReason,
 		}
-		if episode := request.MutEpisode; episode != nil {
+		if episode := call.MutEpisode; episode != nil {
 			record.EpisodeID, record.FirstAttempt = episode.record(mutation.CanonicalPath, mutation.Success)
 		}
 		logMutationFailure(record)
@@ -390,7 +362,7 @@ func (e *toolExecutor) classifyMetadata(ctx context.Context, content, systemProm
 	if cortex.EstimateTokens(content) > spillMetadataTokenCap {
 		return nil, errors.New("spill metadata input exceeds token limit")
 	}
-	configured, err := e.owner.models.Lookup(llm.CodexLuna.ModelID)
+	configured, err := e.owner.models.Lookup(llm.CodexGPT56Luna.ModelID)
 	if err != nil {
 		return nil, fmt.Errorf("lookup model: %w", err)
 	}
@@ -594,22 +566,24 @@ func jsonPointerExists(value any, pointer string) bool {
 }
 
 func (e *toolExecutor) toolEvent(call toolCall, phase ToolPhase, output string, completed completedToolCall) ToolEvent {
+	detail, registered := e.toolDetail(call.Tool, call.Input)
 	event := ToolEvent{
-		Phase:    phase,
-		CallID:   call.id,
-		AgentID:  call.agentID,
-		TaskSlug: call.slug,
-		Name:     call.name,
-		Detail:   e.toolDetail(call.name, call.input),
+		Phase:        phase,
+		CallID:       call.id,
+		AgentID:      call.AgentID,
+		TaskSlug:     call.bash.Background,
+		Name:         call.Tool,
+		Unregistered: !registered,
+		Detail:       detail,
 	}
 	switch phase {
 	case ToolStart:
-		event.Input, event.StartedAt, event.Timeout = slices.Clone(call.input), call.started, call.timeout
+		event.Input, event.StartedAt, event.Timeout = slices.Clone(call.Input), call.started, call.bash.Timeout
 	case ToolProgress:
 		event.Output = output
 	case ToolDone:
 		event.SubagentRecursive = completed.result.SubagentRecursive
-		event.Input, event.Output, event.Terminal = slices.Clone(call.input), completed.result.Output, completed.terminal
+		event.Input, event.Output, event.Terminal = slices.Clone(call.Input), completed.result.Output, completed.terminal
 		event.OriginalBytes = completed.originalBytes
 	}
 	return event
@@ -672,9 +646,22 @@ func taskResultContent(slug, tool string, terminal Terminal, result tools.Result
 }
 
 func (e *toolExecutor) runTool(ctx context.Context, request toolRequest) (string, tools.Result, time.Duration) {
-	call := newToolCall(request.AgentID, "", request.Tool, request.Input, request.Timeout)
+	call := newToolCall(request)
+	if request.Tool == tools.BashName && e.findTool(tools.BashName) != nil {
+		cmd, err := tools.ParseBash(request.Input)
+		if err != nil {
+			return e.runSyntheticTool(ctx, request, tools.Result{Output: err.Error(), Error: err}, err)
+		}
+		call.bash = cmd
+		if cmd.Background != "" {
+			if err := e.startBash(ctx, call); err != nil {
+				return e.runSyntheticTool(ctx, request, tools.Result{Output: err.Error(), Error: err}, err)
+			}
+			return "", tools.Result{Output: fmt.Sprintf("Task %q started.", cmd.Background)}, time.Since(call.started)
+		}
+	}
 	e.emitToolCallStart(ctx, call)
-	run, cancel, stopTimeout := toolContext(ctx, request.Timeout)
+	run, cancel, stopTimeout := toolContext(ctx, call.bash.Timeout)
 	defer cancel(nil)
 	defer stopTimeout()
 	call.progress = func(text string) { e.emitToolCallProgress(ctx, call, boundedTaskProgress(text)) }
@@ -682,15 +669,27 @@ func (e *toolExecutor) runTool(ctx context.Context, request toolRequest) (string
 	if runErr != nil && result.Error == nil {
 		result.Error = runErr
 	}
-	completed := e.completeToolCall(call, request, result, result.Error, run)
+	completed := e.completeToolCall(call, result, result.Error, run)
 	e.emitToolCallDone(ctx, call, completed)
 	return completed.spillPath, completed.result, completed.elapsed
 }
 
+func (e *toolExecutor) startBash(ctx context.Context, call toolCall) error {
+	if e.findTool(tools.TaskName) == nil {
+		return errors.New("background requires tool_task")
+	}
+	call.Input = slices.Clone(call.Input)
+	start := &startBashRequest{response: make(chan error, 1), call: call}
+	if err := e.owner.Ask(ctx, start); err != nil {
+		return err
+	}
+	return <-start.response
+}
+
 func (e *toolExecutor) runSyntheticTool(ctx context.Context, request toolRequest, result tools.Result, runErr error) (string, tools.Result, time.Duration) {
-	call := newToolCall(request.AgentID, "", request.Tool, request.Input, request.Timeout)
+	call := newToolCall(request)
 	e.emitToolCallStart(ctx, call)
-	completed := e.completeToolCall(call, request, result, runErr, ctx)
+	completed := e.completeToolCall(call, result, runErr, ctx)
 	e.emitToolCallDone(ctx, call, completed)
 	return completed.spillPath, completed.result, completed.elapsed
 }
@@ -703,14 +702,14 @@ func (e *toolExecutor) executeToolResult(ctx context.Context, call toolCall) (re
 	if err := ctx.Err(); err != nil {
 		return tools.Result{Output: "cancelled before execution", Error: err}, err
 	}
-	registered := e.findTool(call.name)
+	registered := e.findTool(call.Tool)
 	if registered == nil {
-		err = fmt.Errorf("unknown tool: %s", call.name)
+		err = fmt.Errorf("unknown tool: %s", call.Tool)
 		return tools.Result{Output: err.Error(), Error: err}, err
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			slog.ErrorContext(ctx, "agent: tool panicked", "tool", call.name, "id", call.id, "agent_id", call.agentID)
+			slog.ErrorContext(ctx, "agent: tool panicked", "tool", call.Tool, "id", call.id, "agent_id", call.AgentID)
 			err = fmt.Errorf("tool crashed: %v", recovered)
 			result = tools.Result{Output: err.Error(), Error: err}
 		}
@@ -723,11 +722,13 @@ func (e *toolExecutor) executeToolResult(ctx context.Context, call toolCall) (re
 	runCtx = tools.WithMessageHandler(runCtx, e.owner.handleMessage)
 	runCtx = tools.WithBugReportHandler(runCtx, e.bugReportAuthority)
 	runCtx = tools.WithInvocationMetadata(runCtx, e.metadata)
-	if read, ok := registered.tool.(*tools.Read); ok && e.invocation.model.ContextWindow > 0 {
+	if bash, ok := registered.tool.(*tools.Bash); ok {
+		result = bash.RunCommand(runCtx, call.bash.Command)
+	} else if read, ok := registered.tool.(*tools.Read); ok && e.invocation.model.ContextWindow > 0 {
 		limitTokens := int(registered.spillThreshold * float64(e.invocation.model.ContextWindow))
-		result = read.RunWithOutputLimit(runCtx, call.input, limitTokens*toolOutputBytesPerToken, limitTokens, e.invocation.provider.EstimateTokens)
+		result = read.RunWithOutputLimit(runCtx, call.Input, limitTokens*toolOutputBytesPerToken, limitTokens, e.invocation.provider.EstimateTokens)
 	} else {
-		result = registered.tool.Run(runCtx, call.input)
+		result = registered.tool.Run(runCtx, call.Input)
 	}
 	if result.Error != nil {
 		result.Output = mergeToolError(result.Output, result.Error)
@@ -743,7 +744,7 @@ func (a *Agent) taskHandler(ctx context.Context, request tools.TaskRequest) tool
 	case "list", "inspect", "cancel":
 		return a.askTaskChildren(ctx, request)
 	}
-	owner := &taskOpRequest{
+	owner := &taskTailRequest{
 		response: make(chan tools.TaskResponse, 1),
 		task:     request,
 	}
@@ -776,7 +777,7 @@ func (a *Agent) askTaskChildren(ctx context.Context, request tools.TaskRequest) 
 				cancelled++
 			}
 		}
-		return tools.TaskCancelResponse(request.Slug, reported.tasks, cancelled, errNoCancellableWork)
+		return tools.TaskCancelResponse(request.Target, reported.tasks, cancelled, errNoCancellableWork)
 	case "list":
 		children := make([]tools.TaskChildEntry, 0, len(reported.children))
 		for _, child := range reported.children {

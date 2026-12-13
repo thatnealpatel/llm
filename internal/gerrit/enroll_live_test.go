@@ -463,6 +463,15 @@ func (h *enrollmentHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/projects/yah":
 		writeJSON(h.t, w, map[string]any{"id": "yah"})
 	case path == "/projects/yah/config" && r.Method == http.MethodPut:
+		var input map[string]any
+		if err := json.UnmarshalRead(r.Body, &input); err != nil {
+			h.t.Errorf("decode config input: %v", err)
+			http.Error(w, "invalid input", http.StatusBadRequest)
+			return
+		}
+		if got, ok := input["use_content_merge"]; ok {
+			h.t.Errorf("use_content_merge = %v, want omitted", got)
+		}
 		h.configPuts++
 		if h.addTags {
 			_, h.changeErr = runGit(r.Context(), h.root, "tag", fmt.Sprintf("v%d", h.configPuts))
@@ -561,5 +570,5 @@ func writeJSON(t *testing.T, w io.Writer, value any) {
 }
 
 func linearPolicyResponse() map[string]any {
-	return map[string]any{"submit_type": "REBASE_IF_NECESSARY", "use_content_merge": map[string]any{"value": true}, "reject_implicit_merges": map[string]any{"value": true}, "require_change_id": map[string]any{"value": true}, "create_new_change_for_all_not_in_target": map[string]any{"value": true}}
+	return map[string]any{"submit_type": "REBASE_IF_NECESSARY", "use_content_merge": map[string]any{"configured_value": "INHERIT", "inherited_value": false}, "reject_implicit_merges": map[string]any{"value": true}, "require_change_id": map[string]any{"value": true}, "create_new_change_for_all_not_in_target": map[string]any{"value": true}}
 }

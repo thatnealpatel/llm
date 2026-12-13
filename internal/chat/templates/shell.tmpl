@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>yah chat</title>
-  <style>
+  {{block "style" .}}<style>
     body {
       margin: 0 auto;
       max-width: 52rem;
@@ -62,6 +62,7 @@
       color: #0e7187;
       font-weight: 700;
     }
+    .overlay a,
     .overlay button {
       background: transparent;
       border: 0;
@@ -73,6 +74,10 @@
       white-space: pre-wrap;
       width: 100%;
     }
+    .overlay a {
+      display: block;
+      text-decoration: none;
+    }
     .overlay-text {
       overflow-x: auto;
       white-space: pre;
@@ -81,14 +86,12 @@
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
-    .spinner.btw-spinner {
-      display: inline-block;
-      border-top-color: green;
-    }
     .overlay button.current {
       color: #000;
       font-weight: 700;
     }
+    .overlay a:hover,
+    .overlay a:focus-visible,
     .overlay button:hover,
     .overlay button:focus-visible {
       color: #0e7187;
@@ -276,6 +279,20 @@
       display: flex;
       gap: 0.6ch;
     }
+    #command-status {
+      display: flex;
+    }
+    #command-status:empty {
+      position: absolute;
+    }
+    .command-status-label {
+      clip-path: inset(50%);
+      height: 1px;
+      overflow: hidden;
+      position: absolute;
+      white-space: nowrap;
+      width: 1px;
+    }
     #submit-status {
       flex: 1;
       min-width: 0;
@@ -295,7 +312,8 @@
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
-    #message {
+    #message,
+    #feedback {
       background: transparent;
       border: 1px solid #8a8a8a;
       border-left: 0;
@@ -312,7 +330,8 @@
       resize: none;
       width: 100%;
     }
-    #message:focus {
+    #message:focus,
+    #feedback:focus {
       border-color: #0e7187;
       outline: 0;
     }
@@ -334,9 +353,49 @@
       border-color: #d0cfc8;
       color: #8a8a8a;
     }
-  </style>
+    #reply-nav:not([hidden]) {
+      display: flex;
+      flex-direction: column;
+      left: 0;
+      position: fixed;
+      width: 2rem;
+      z-index: 1;
+    }
+    #reply-nav button {
+      background: transparent;
+      border: 0;
+      color: #0e7187;
+      display: grid;
+      height: 2.5rem;
+      padding: 0;
+      place-items: center;
+      touch-action: manipulation;
+    }
+    #reply-nav button:disabled {
+      color: #d0cfc8;
+    }
+    #reply-nav button:active:enabled {
+      background: #0e718714;
+      border-radius: 0.5rem;
+    }
+    #reply-nav svg {
+      fill: none;
+      height: 1.25rem;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 2;
+      width: 1.25rem;
+    }
+  </style>{{end}}
 </head>
 <body>
+  <nav id="reply-nav" aria-label="Replies" hidden>
+    <button type="button" aria-label="Previous assistant reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11l6-6 6 6M6 19l6-6 6 6"/></svg></button>
+    <button type="button" aria-label="Previous heading"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button type="button" aria-label="Next heading"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button type="button" aria-label="Next assistant reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l6 6 6-6M6 13l6 6 6-6"/></svg></button>
+  </nav>
   <main>
     <div id="log">
       <section id="transcript" data-after="0" aria-live="polite"></section>
@@ -346,9 +405,11 @@
     <form id="composer">
       <menu id="commands" hidden>{{range .}}<li><button type="button">{{.}}</button></li>{{end}}</menu>
       <textarea id="message" name="message" rows="2" aria-label="Message"></textarea>
+      <textarea id="feedback" rows="2" aria-label="Feedback" hidden></textarea>
       <div id="controls">
         <span id="work-status" hidden><span class="spinner" aria-hidden="true"></span><output aria-live="polite">Working</output></span>
         <output id="submit-status" aria-live="polite"></output>
+        <span id="command-status" role="status"></span>
         <button id="jump-to-bottom" type="button" hidden>Bottom</button>
         <button id="cancel-work" type="button">Kill</button>
         <button id="stop" type="button" disabled>Stop</button>
@@ -366,9 +427,11 @@
         status: document.getElementById("status"),
         agents: document.getElementById("agents"),
         overlay: document.getElementById("overlay"),
+        "command-status": document.getElementById("command-status"),
       };
       const composer = document.getElementById("composer");
       const input = document.getElementById("message");
+      const feedback = document.getElementById("feedback");
       const status = document.getElementById("submit-status");
       const workStatus = document.getElementById("work-status");
       const jump = document.getElementById("jump-to-bottom");
@@ -379,9 +442,11 @@
       let after = 0;
       let socket;
       let retry;
+      let submitted;
       const isAtBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 1;
       const updateJump = () => {
         jump.hidden = isAtBottom();
+        scheduleNav();
       };
       const scrollToBottom = () => {
         window.scrollTo(0, document.documentElement.scrollHeight);
@@ -391,18 +456,30 @@
         workStatus.hidden = !working;
         stop.disabled = !working;
       };
-      const fitInput = () => {
-        input.style.height = "auto";
-        input.style.height = `${input.scrollHeight + 2}px`;
+      const fitInput = field => {
+        field.style.height = "auto";
+        field.style.height = `${field.scrollHeight + 2}px`;
       };
       const suggest = () => {
-        const word = /^\/\S*$/.test(input.value) ? input.value : null;
+        const word = feedback.hidden && /^\/\S*$/.test(input.value) ? input.value : null;
         let any = false;
         for (const item of commands.children) {
           item.hidden = word === null || !item.textContent.startsWith(word);
           any ||= !item.hidden;
         }
         commands.hidden = !any;
+      };
+      const updateComposer = () => {
+        const open = Boolean(fragments.overlay.querySelector("[data-feedback]"));
+        const field = open ? feedback : input;
+        const previous = open ? input : feedback;
+        const autofocus = document.activeElement === previous && !previous.value && !field.value;
+        input.hidden = open;
+        feedback.hidden = !open;
+        send.textContent = open ? "Send feedback" : "Send";
+        fitInput(field);
+        suggest();
+        if (autofocus) field.focus({preventScroll: true});
       };
       const cancel = () => {
         if (stop.disabled || !socket || socket.readyState !== WebSocket.OPEN) return;
@@ -415,14 +492,19 @@
       const connect = () => {
         clearTimeout(retry);
         if (socket) socket.close();
+        submitted = null;
         send.disabled = false;
         const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-        const ws = new WebSocket(`${scheme}//${location.host}${location.pathname}?after=${after}`);
+        const query = new URLSearchParams(location.search);
+        query.set("after", after);
+        const ws = new WebSocket(`${scheme}//${location.host}${location.pathname}?${query}`);
         socket = ws;
         ws.onopen = () => {
           for (const fragment of Object.values(fragments)) fragment.replaceChildren();
+          updateComposer();
           status.textContent = "";
           status.className = "";
+          updateJump();
         };
         ws.onmessage = event => {
           if (socket !== ws) return;
@@ -444,6 +526,7 @@
               fragment.innerHTML = message.html || "";
             }
             if (message.type === "overlay") {
+              updateComposer();
               const dialog = fragments.overlay.querySelector("dialog");
               if (dialog) {
                 dialog.showModal();
@@ -458,6 +541,7 @@
             return;
           }
           if (message.type === "reset") {
+            navPin = null;
             transcript.replaceChildren();
             after = 0;
             transcript.dataset.after = "0";
@@ -468,11 +552,14 @@
             if (message.error) {
               status.textContent = `Submission failed (${message.error})`;
             } else {
-              input.value = "";
-              fitInput();
-              suggest();
+              if (submitted && submitted.field.value === submitted.text) {
+                submitted.field.value = "";
+                if (!submitted.field.hidden) fitInput(submitted.field);
+                suggest();
+              }
               status.textContent = message.result === "queued" ? "Queued" : "";
             }
+            submitted = null;
             send.disabled = false;
             return;
           }
@@ -488,6 +575,7 @@
         };
         ws.onclose = () => {
           if (socket !== ws) return;
+          submitted = null;
           send.disabled = false;
           disconnected();
           retry = setTimeout(connect, 1000);
@@ -496,6 +584,7 @@
 
       const resizeObserver = new ResizeObserver(updateJump);
       resizeObserver.observe(document.body);
+      resizeObserver.observe(composer);
       window.addEventListener("resize", updateJump);
       window.addEventListener("scroll", updateJump, {passive: true});
       document.addEventListener("visibilitychange", () => {
@@ -520,8 +609,15 @@
         else if (dismiss) dismiss.click();
         else cancel();
       });
-      input.addEventListener("input", fitInput);
       input.addEventListener("input", suggest);
+      for (const field of [input, feedback]) {
+        field.addEventListener("input", () => fitInput(field));
+        field.addEventListener("keydown", event => {
+          if (field.hidden || touch || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+          event.preventDefault();
+          composer.requestSubmit();
+        });
+      }
       commands.addEventListener("click", event => {
         const button = event.target.closest("button");
         if (!button) return;
@@ -529,24 +625,71 @@
         suggest();
         input.focus();
       });
-      input.addEventListener("keydown", event => {
-        if (touch || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-        event.preventDefault();
-        composer.requestSubmit();
-      });
       composer.addEventListener("submit", event => {
         event.preventDefault();
-        const text = input.value;
+        const field = feedback.hidden ? input : feedback;
+        const text = field.value;
         if (send.disabled || !text.trim()) return;
         if (socket.readyState !== WebSocket.OPEN) {
           disconnected();
           return;
         }
+        submitted = {field, text};
         send.disabled = true;
         status.textContent = "Submitting";
-        socket.send(JSON.stringify({text}));
+        socket.send(JSON.stringify(field === feedback ? {type: "feedback", text} : {text}));
         scrollToBottom();
       });
+
+      const nav = document.getElementById("reply-nav");
+      const phone = matchMedia("(width < 40rem)");
+      let navFrame = 0;
+      // Short replies and headings near the end may not scroll all the way up.
+      let navPin = null;
+      const navButtons = [...nav.children];
+      const updateNav = jumpIndex => {
+        if (!phone.matches) {
+          nav.hidden = true;
+          return;
+        }
+        const replies = [...transcript.querySelectorAll(":scope > .message.assistant.prose:not(.compaction)")];
+        const live = fragments.live.querySelector(":scope > .message.assistant.prose");
+        if (live) replies.push(live);
+        const composerTop = composer.getBoundingClientRect().top;
+        const line = isAtBottom() ? composerTop : window.innerHeight / 3;
+        const beforeLine = element => element.getBoundingClientRect().top <= line;
+        if (navPin && (Math.abs(window.scrollY - navPin.y) > 1 || !replies[navPin.reply])) navPin = null;
+        if (!replies.length) {
+          nav.hidden = true;
+          return;
+        }
+        const i = navPin?.reply ?? Math.max(0, replies.findLastIndex(beforeLine));
+        const headings = [...replies[i].querySelectorAll(":scope > .markdown > :is(h1, h2, h3, h4, h5, h6)")];
+        const rank = headings.reduce((min, heading) => Math.min(min, Number(heading.tagName[1])), 7);
+        const sections = headings.filter(heading => Number(heading.tagName[1]) === rank);
+        const j = navPin && (navPin.section < 0 || navPin.rank === rank) ? navPin.section : sections.findLastIndex(beforeLine);
+        const targets = [replies[i - 1], sections[j - 1], sections[j + 1], replies[i + 1]];
+        nav.hidden = replies.length < 2 && !sections.length;
+        nav.style.maxHeight = `${Math.max(0, composerTop - 16)}px`;
+        const height = nav.offsetHeight;
+        nav.style.top = `${Math.min((window.innerHeight - height) / 2, composerTop - height - 8)}px`;
+        navButtons.forEach((button, index) => { button.disabled = !targets[index]; });
+        const target = targets[jumpIndex];
+        if (!target) return;
+        window.scrollTo({top: target.getBoundingClientRect().top + window.scrollY - 8, behavior: "instant"});
+        const section = sections.indexOf(target);
+        navPin = {reply: section < 0 ? replies.indexOf(target) : i, section, rank, y: window.scrollY};
+        updateJump();
+      };
+      navButtons.forEach((button, index) => {
+        button.addEventListener("click", () => updateNav(index));
+      });
+      const scheduleNav = () => {
+        if (phone.matches || !nav.hidden) navFrame ||= requestAnimationFrame(() => {
+          navFrame = 0;
+          updateNav();
+        });
+      };
 
       connect();
       scrollToBottom();

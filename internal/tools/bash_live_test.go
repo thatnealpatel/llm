@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"patel.codes/llm/internal/security"
 )
 
 func TestBashExecutionLifetime(t *testing.T) {
@@ -178,14 +180,40 @@ func checkBashLifetimeExit(t *testing.T, fd int, wait time.Duration, want bool) 
 
 func TestBashToolExportsSession(t *testing.T) {
 	session := testArtifactSession(t, "bash-session")
-	cmd, _ := (&Bash{}).makeBashCommand(t.Context(), "true", "", io.Discard)
+	project := filepath.Join(security.HomeDir, "x", "project")
+	if err := os.MkdirAll(filepath.Join(project, ".jj"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, _ := (&Bash{}).makeBashCommand(t.Context(), "true", project, io.Discard)
 	for _, want := range []string{
 		"YAH_SESSION=" + session,
 		"YAH_WORKSPACES=" + filepath.Join(os.Getenv("HOME"), ".yah", "jj", session, "workspaces"),
+		"YAH_PROJECT_RIDER=" + filepath.Join(security.HomeDir, ".config", "yah", strings.ReplaceAll(project, "/", "-"), "system.md"),
 	} {
 		if !slices.Contains(cmd.Env, want) {
 			t.Errorf("missing %q in shell environment", want)
 		}
+	}
+}
+
+func TestBashToolClearsUnresolvedProjectRider(t *testing.T) {
+	t.Setenv("YAH_PROJECT_RIDER", filepath.Join(t.TempDir(), "stale", "system.md"))
+	state := filepath.Join(security.HomeDir, ".yfs", "state.json")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(filepath.Join(security.HomeDir, ".yfs")) })
+	var out bytes.Buffer
+	cmd, _ := (&Bash{}).makeBashCommand(t.Context(), `printf %s "$YAH_PROJECT_RIDER"`, t.TempDir(), &out)
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if out.String() != "" {
+		t.Errorf("YAH_PROJECT_RIDER = %q, want empty", out.String())
 	}
 }
 

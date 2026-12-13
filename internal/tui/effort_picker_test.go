@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func newEffortModel(t *testing.T) model {

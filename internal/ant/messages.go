@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 type wireMessage struct {

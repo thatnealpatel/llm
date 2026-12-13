@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"strconv"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 

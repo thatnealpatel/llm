@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfspath"
 )
 
 const trackBranch = "refs/heads/main"

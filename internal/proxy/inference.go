@@ -9,8 +9,8 @@ import (
 
 	"uuid"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/supermarket"
 )
 
 type inferenceOutcome string
@@ -76,6 +76,7 @@ type inferenceUsage struct {
 type inferenceJournal struct {
 	logger    *slog.Logger
 	publisher *generationPublisher
+	traffic   *inferenceTraffic
 }
 
 func (j *inferenceJournal) emit(rec inferenceRecord) {
@@ -102,6 +103,7 @@ type inferenceObs struct {
 	firstOutput     *time.Time
 	finalDispatch   time.Time
 	relayErr        error
+	clientCanceled  bool
 }
 
 func (j *inferenceJournal) begin(now time.Time, peer, session, backend string, requestBytes int) *inferenceObs {
@@ -185,6 +187,11 @@ func (obs *inferenceObs) stampDispatch(idx int, now time.Time) {
 	qms := now.Sub(obs.attemptStarts[idx]).Milliseconds()
 	a.QueueMs = &qms
 	obs.finalDispatch = now
+	if idx == 0 {
+		obs.journal.traffic.record(now, inferenceCounts{Requests: 1})
+	} else {
+		obs.journal.traffic.record(now, inferenceCounts{Retries: 1})
+	}
 }
 
 func (obs *inferenceObs) stampHeaders(idx int, now time.Time, status int, requestID string) {
@@ -247,6 +254,7 @@ func (obs *inferenceObs) emit(now time.Time, statusCode int) {
 		ms := obs.firstOutput.Sub(obs.finalDispatch).Milliseconds()
 		firstOutputMs = &ms
 	}
+	obs.recordResult(now, statusCode)
 	obs.journal.emit(inferenceRecord{
 		Peer: obs.peer, Session: obs.session, Backend: obs.backend,
 		Transport: obs.transport, Model: obs.model, RequestBytes: obs.requestBytes, Status: statusCode,
@@ -307,6 +315,9 @@ func (obs *inferenceObs) deriveOutcome(statusCode int) inferenceOutcome {
 		return outcomeRejected
 	}
 	if statusCode >= 400 {
+		return outcomeUpstreamError
+	}
+	if attempt := obs.finalAttempt(); attempt != nil && attempt.Disposition == dispositionFinal && attempt.Error != "" {
 		return outcomeUpstreamError
 	}
 	return outcomeOK

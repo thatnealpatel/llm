@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/tctx"
+	"patel.codes/llm/internal/vet/tctx"
 )
 
 const flagBackground = `package consumer

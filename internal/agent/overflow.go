@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/tools"
 )
 
 func writeOverflow(sessionID, tool, output string) (path string, err error) {

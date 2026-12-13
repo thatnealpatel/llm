@@ -7,7 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"patel.codes/yah/internal/agent"
+	"patel.codes/llm/internal/agent"
 )
 
 func pasteMsg(text string) tea.KeyMsg {

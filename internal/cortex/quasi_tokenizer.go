@@ -1,7 +1,7 @@
 package cortex
 
 import (
-	"patel.codes/yah/internal/tokenizer"
+	"patel.codes/llm/internal/tokenizer"
 )
 
 // EstimateTokens returns a model-agnostic

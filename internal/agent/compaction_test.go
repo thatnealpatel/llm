@@ -13,9 +13,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
 )
 
 func TestMessageEstimateUsesOnlyOneCodexRepresentation(t *testing.T) {
@@ -24,7 +24,7 @@ func TestMessageEstimateUsesOnlyOneCodexRepresentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAI: %v", err)
 	}
-	input := turnInput{model: *llm.CodexLuna, provider: provider}
+	input := turnInput{model: *llm.CodexGPT56Luna, provider: provider}
 	opaque := strings.Repeat("Abcd0123", 512)
 	raw := llm.Message{
 		Role: llm.RoleAssistant,
@@ -151,11 +151,12 @@ func (p *laneCapacityRecoveryProvider) respond(ctx context.Context, _ *llm.Reque
 }
 
 type laneMidturnProvider struct {
-	continued chan struct{}
-	release   chan struct{}
-	toolName  string
-	toolInput jsontext.Value
-	calls     int
+	inputTokens int
+	continued   chan struct{}
+	release     chan struct{}
+	toolName    string
+	toolInput   jsontext.Value
+	calls       int
 }
 
 func (p *laneMidturnProvider) respond(ctx context.Context, _ *llm.Request) (*llm.Response, error) {
@@ -177,6 +178,7 @@ func (p *laneMidturnProvider) respond(ctx context.Context, _ *llm.Request) (*llm
 		return &llm.Response{
 			Message:    llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}},
 			ToolCalls:  []llm.ToolCall{call},
+			Usage:      llm.Usage{In: p.inputTokens},
 			StopReason: llm.StopToolUse,
 		}, nil
 	}
@@ -399,10 +401,10 @@ func TestLocalCompaction(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ActiveCuratorSettings: %v", err)
 				}
-				if got, want := settings.Model.ModelID, llm.CodexAstra.ModelID; got != want {
+				if got, want := settings.Model.ModelID, llm.CodexGPT63Astra.ModelID; got != want {
 					t.Errorf("curator = %q, want %q", got, want)
 				}
-				if got, want := settings.Model.ContextWindow-settings.Model.MaxOutputTokens, llm.CodexAstra.ContextWindow-llm.CodexAstra.MaxOutputTokens; got != want {
+				if got, want := settings.Model.ContextWindow-settings.Model.MaxOutputTokens, llm.CodexGPT63Astra.ContextWindow-llm.CodexGPT63Astra.MaxOutputTokens; got != want {
 					t.Errorf("usable capacity = %d, want %d", got, want)
 				}
 				text := "transcript"
@@ -431,7 +433,7 @@ func TestLocalCompaction(t *testing.T) {
 					t.Errorf("fallback calls = %d, want %d", got, want)
 				}
 				if tc.want == nil {
-					want := llm.CodexAstra.ModelID
+					want := llm.CodexGPT63Astra.ModelID
 					if tc.fallback != 0 {
 						want = llm.ORDeepSeekV41Flash.ModelID
 					}

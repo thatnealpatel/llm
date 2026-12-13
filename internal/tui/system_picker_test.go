@@ -13,7 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"patel.codes/yah/internal/agent"
+	"patel.codes/llm/internal/agent"
 )
 
 func TestSystemPickerMenu(t *testing.T) {

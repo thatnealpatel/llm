@@ -15,8 +15,8 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/parser"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/security"
 )
 
 type block interface {

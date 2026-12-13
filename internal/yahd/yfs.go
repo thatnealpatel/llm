@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfs"
 )
 
 // RunYFS is an in-process daemon worker, not a service installation

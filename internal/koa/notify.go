@@ -2,18 +2,17 @@ package koa
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func (k *koa) notify(ctx context.Context, args []string) error {
 	if len(args) != 1 || strings.TrimSpace(args[0]) == "" || !utf8.ValidString(args[0]) {
-		return errors.New("usage: koa notify MARKDOWN (one nonblank UTF-8 argument)")
+		return errUsage
 	}
 	base, err := k.base(ctx, security.TagProxy)
 	if err != nil {

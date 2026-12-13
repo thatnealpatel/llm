@@ -22,9 +22,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/llm"
-	sessionstore "patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/llm"
+	sessionstore "patel.codes/llm/internal/store"
 )
 
 const (

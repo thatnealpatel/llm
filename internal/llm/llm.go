@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var (
@@ -204,7 +204,7 @@ func GPTFamily(id string) string {
 	return ""
 }
 
-var gptFamilies = []string{"gpt-sol", "gpt-astra", "gpt-luna"}
+var gptFamilies = []string{"gpt-sol", "gpt-astra", "gpt-terra", "gpt-luna"}
 
 // IsGPTFamily reports whether id is a GPT
 // dispatch selector.
@@ -503,6 +503,30 @@ var (
 		RetryBackoff:    Duration(5 * time.Second),
 	}
 
+	CodexGPT63Astra = &Model{
+		Backend:         "codex",
+		ModelID:         "gpt-6.3-astra",
+		Temperature:     1.0,
+		MaxOutputTokens: 128_000,
+		ContextWindow:   1_050_000,
+		Compaction:      262_500,
+		Effort:          EffortMedium,
+		ChatTimeout:     Duration(2 * time.Hour),
+		RetryBackoff:    Duration(5 * time.Second),
+	}
+
+	CodexGPT61Terra = &Model{
+		Backend:         "codex",
+		ModelID:         "gpt-6.1-terra",
+		Temperature:     1.0,
+		MaxOutputTokens: 128_000,
+		ContextWindow:   1_050_000,
+		Compaction:      262_500,
+		Effort:          EffortMedium,
+		ChatTimeout:     Duration(2 * time.Hour),
+		RetryBackoff:    Duration(5 * time.Second),
+	}
+
 	// ContextWindow is 500K, not the 1.05M
 	// on the model card: internal/codex
 	// speaks the ChatGPT OAuth backend
@@ -511,7 +535,7 @@ var (
 	// total-minus-output budget semantics,
 	// 500K yields exactly the 372K input
 	// cap. See #492.
-	CodexLuna = &Model{
+	CodexGPT56Luna = &Model{
 		Backend:         "codex",
 		ModelID:         "gpt-5.6-luna",
 		Temperature:     1.0,
@@ -526,7 +550,7 @@ var (
 	// GPT 6 Astra does not have a surcharge
 	// billing rate; thus, we declare the
 	// full context window.
-	CodexAstra = &Model{
+	CodexGPT6Astra = &Model{
 		Backend:         "codex",
 		ModelID:         "gpt-6-astra",
 		Temperature:     1.0,
@@ -545,7 +569,7 @@ var (
 // of one of the registered [Models];
 // `TestDefaultModelID` guards against
 // drift.
-const DefaultModelID = "gpt-6.2-sol"
+const DefaultModelID = "gpt-6.3-astra"
 
 type selectorPin struct {
 	ModelID string
@@ -567,8 +591,10 @@ func startupModels(allowClaude, allowOpenRouterAlternatives string) []*Model {
 		CodexGPT61Sol,
 		CodexGPT62Sol,
 		CodexGPT62Astra,
-		CodexLuna,
-		CodexAstra,
+		CodexGPT63Astra,
+		CodexGPT61Terra,
+		CodexGPT56Luna,
+		CodexGPT6Astra,
 		PIUltramarine1Flash,
 		OCGLM54,
 		OCGLM53,

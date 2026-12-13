@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yfspath"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"

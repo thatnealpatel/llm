@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestRepositoryRejectsUnsafeState(t *testing.T) {

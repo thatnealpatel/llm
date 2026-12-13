@@ -19,13 +19,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yfs"
 )
 
 type laneSubagentFixture struct {
@@ -272,7 +272,7 @@ type parkedDescendantProvider struct {
 }
 
 func (p *parkedDescendantProvider) respond(ctx context.Context, request *llm.Request) (*llm.Response, error) {
-	if len(request.Tools) == 1 && request.Tools[0].Name == tools.MessageName {
+	if len(request.Tools) == 1 && request.Tools[0].Name == tools.TaskName {
 		p.coordinationOnce.Do(func() { close(p.coordinationStarted) })
 		select {
 		case <-p.releaseCoordination:
@@ -281,14 +281,14 @@ func (p *parkedDescendantProvider) respond(ctx context.Context, request *llm.Req
 		}
 		call := llm.ToolCall{
 			ID:    "wake",
-			Name:  tools.MessageName,
-			Input: jsontext.Value(`{"target":"grandchild","body":"wake grandchild"}`),
+			Name:  tools.TaskName,
+			Input: jsontext.Value(`{"op":"message","target":"grandchild","body":"wake grandchild"}`),
 		}
 		return nestedToolResponse(call), nil
 	}
 	if nestedRequestHasTool(request, "tool_subagent") {
 		switch {
-		case nestedRequestHasCall(request, tools.MessageName):
+		case nestedRequestHasCall(request, tools.TaskName):
 			return laneTextResponse("child final"), nil
 		case nestedRequestHasCall(request, "tool_subagent"):
 			return laneTextResponse("child apparent final"), nil
@@ -1142,6 +1142,92 @@ func TestSubagentRecursiveDescendants(t *testing.T) {
 	})
 }
 
+func TestSubagentConsumesResultArrivingDuringFinalInference(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const finding = "nested finding"
+		requests := make(chan *llm.Request, 4)
+		nestedStarted := make(chan struct{})
+		parentRelease := make(chan struct{})
+		nestedRelease := make(chan struct{})
+		fixture := newLaneSubagentFixture(t, scriptHandler{complete: func(ctx context.Context, req *llm.Request) (*llm.Response, error) {
+			if req.Messages[len(req.Messages)-1].Text == "coordinate" {
+				return nestedToolResponse(llm.ToolCall{
+					ID:    "nested",
+					Name:  subagentName,
+					Input: jsontext.Value(`{"directory":".","slug":"nested","intent":"Find","message":"investigate"}`),
+				}), nil
+			}
+			release, reply := parentRelease, "worker final"
+			if req.Messages[len(req.Messages)-1].Text == "investigate" {
+				close(nestedStarted)
+				release, reply = nestedRelease, finding
+			} else {
+				select {
+				case requests <- req:
+				case <-ctx.Done():
+					return nil, context.Cause(ctx)
+				}
+			}
+			select {
+			case <-release:
+				return laneTextResponse(reply), nil
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			}
+		}}, nil)
+		fixture.selector.selected["Delegatecoordinate"] = dispatch.Spec{
+			Message:   "coordinate",
+			Model:     laneModel().ModelID,
+			Effort:    "low",
+			Recursive: true,
+		}
+		if result := runLaneSubagent(t, fixture, map[string]any{"directory": ".", "slug": "worker", "intent": "Delegate", "message": "coordinate"}); result.Error != nil {
+			t.Fatalf("launch worker: %v", result.Error)
+		}
+		first := <-requests
+		<-nestedStarted
+		worker := nestedSubagentFixture(t, fixture, "worker").running.agent
+		close(nestedRelease)
+		synctest.Wait()
+		workResponse := make(chan work, 1)
+		if err := worker.Ask(t.Context(), &workRequest{response: workResponse}); err != nil {
+			t.Fatalf("worker obligations: %v", err)
+		}
+		current := <-workResponse
+		if got, want := current.pendingInput, 1; got != want {
+			t.Fatalf("queued terminal results before releasing inference = %d, want %d", got, want)
+		}
+		if got, want := len(current.children)+len(current.background), 0; got != want {
+			t.Fatalf("tracked descendants before releasing inference = %d, want %d", got, want)
+		}
+		containsFinding := func(req *llm.Request) bool {
+			return slices.ContainsFunc(req.Messages, func(msg llm.Message) bool {
+				return strings.Contains(msg.Text, finding)
+			})
+		}
+		if got, want := containsFinding(first), false; got != want {
+			t.Errorf("original inference contains finding = %t, want %t", got, want)
+		}
+		close(parentRelease)
+		message := waitLaneSubagentHandoff(t, fixture)
+		if got, want := strings.Contains(message.Content, "worker final"), true; got != want {
+			t.Errorf("worker completed successfully = %t, want %t (result: %s)", got, want, message.Content)
+		}
+		if got, want := len(requests), 1; got != want {
+			t.Errorf("inferences after queued result = %d, want %d", got, want)
+		}
+		select {
+		case next := <-requests:
+			if got, want := containsFinding(next), true; got != want {
+				t.Errorf("next inference contains finding = %t, want %t", got, want)
+			}
+		default:
+			t.Error("worker finalized without another inference consuming the queued result")
+		}
+	})
+}
+
 func TestSubagentRecursiveSpeedResume(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1339,7 +1425,7 @@ func TestSubagentToolCandidates(t *testing.T) {
 			if err != nil {
 				t.Fatalf("admit tools: %v", err)
 			}
-			for _, name := range []string{"tool_read", tools.ThinkName, "tool_write", tools.MessageName, tools.TaskName} {
+			for _, name := range []string{"tool_read", tools.ThinkName, "tool_write", tools.TaskName} {
 				if got, want := slices.Contains(names, name), true; got != want {
 					t.Errorf("tool %q present = %t, want %t", name, got, want)
 				}
@@ -1473,7 +1559,7 @@ func TestSubagentPreparationThroughSerialTools(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				gate, holding := make(chan struct{}), make(chan struct{})
-				hold := newLaneTool("hold", true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+				hold := newLaneTool("hold", func(ctx context.Context, _ jsontext.Value) tools.Result {
 					close(holding)
 					<-ctx.Done()
 					return tools.Result{Error: context.Cause(ctx)}
@@ -1709,7 +1795,7 @@ func TestSubagentPreparingBurstCapacity(t *testing.T) {
 		if queued == "" {
 			t.Fatalf("queued child = empty, want a pending selection")
 		}
-		inspection := parent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Slug: queued})
+		inspection := parent.taskHandler(t.Context(), tools.TaskRequest{Op: "inspect", Target: queued})
 		if inspection.Error != nil {
 			t.Fatalf("inspect preparing child: %v", inspection.Error)
 		}
@@ -1731,7 +1817,7 @@ func TestSubagentPreparingBurstCapacity(t *testing.T) {
 		if got, err := parent.askMessage(t.Context(), queued, "steer"); err != nil || got != 1 {
 			t.Errorf("message preparing child = (%d, %v), want (1, nil)", got, err)
 		}
-		if response := parent.taskHandler(t.Context(), tools.TaskRequest{Op: "cancel", Slug: queued}); response.Error != nil {
+		if response := parent.taskHandler(t.Context(), tools.TaskRequest{Op: "cancel", Target: queued}); response.Error != nil {
 			t.Fatalf("cancel queued child: %v", response.Error)
 		}
 		cancelled := waitLaneSubagentEventFor(t, events, SubagentFinished, queued, "")
@@ -1842,7 +1928,7 @@ func TestSubagentLakeCleanupFollowsToolExit(t *testing.T) {
 	lake := filepath.Join(workspace, ".lake")
 	synctest.Test(t, func(t *testing.T) {
 		started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		build := newLaneTool(tools.BashName, true, func(ctx context.Context, _ jsontext.Value) tools.Result {
+		build := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
 			close(started)
 			<-ctx.Done()
 			close(cancelled)
@@ -1972,8 +2058,8 @@ func TestGPTSelectorMetadata(t *testing.T) {
 	}{
 		{llm.CodexGPT61Sol, "gpt-sol"},
 		{llm.CodexGPT62Sol, "gpt-sol"},
-		{llm.CodexAstra, "gpt-astra"},
-		{llm.CodexLuna, "gpt-luna"},
+		{llm.CodexGPT6Astra, "gpt-astra"},
+		{llm.CodexGPT56Luna, "gpt-luna"},
 	} {
 		request, err := tool.selectionRequest(parent, "child", parent.root, subagentInput{Intent: "intent", Message: "task"}, turnInput{model: *tc.model}, llm.EffortHigh)
 		if err != nil {

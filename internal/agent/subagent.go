@@ -17,15 +17,15 @@ import (
 	"text/template"
 	"time"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/dispatch"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/prompt"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/dispatch"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/prompt"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
+	"patel.codes/llm/internal/yfs"
 )
 
 const (
@@ -173,7 +173,7 @@ func replayedCompactions(records []store.Record) int {
 
 func (s *subagentTool) childToolSet(recursive bool, treeEffort llm.Effort) []tools.Tool {
 	candidates := s.childTools
-	base := append(slices.Clone(candidates), tools.MessageTool(), tools.TaskTool())
+	base := append(slices.Clone(candidates), tools.TaskTool())
 	if !recursive {
 		return base
 	}
@@ -1239,7 +1239,9 @@ func (a *Agent) hasDescendantObligations(ctx context.Context) bool {
 		return false
 	}
 	current := <-response
-	return len(current.children) != 0 || len(current.background) != 0
+	// A finished descendant leaves the active set when its result enters the bus,
+	// before an inference has consumed it.
+	return current.pendingInput != 0 || len(current.children) != 0 || len(current.background) != 0
 }
 
 func (a *Agent) descendantsParked(ctx context.Context) bool {

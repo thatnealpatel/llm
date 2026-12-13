@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestMain(m *testing.M) {

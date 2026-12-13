@@ -24,7 +24,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 var Analyzer = &analysis.Analyzer{

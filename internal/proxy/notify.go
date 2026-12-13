@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func (p *proxy) serveNotify(w http.ResponseWriter, r *http.Request, peer, fqdn string) {

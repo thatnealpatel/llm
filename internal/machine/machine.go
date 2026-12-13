@@ -20,21 +20,17 @@ type cpuStats struct {
 }
 
 type memoryStats struct {
-	totalKB, availableKB, swapTotalKB, swapFreeKB uint64
+	totalKB, availableKB uint64
 }
 
 // Utilization reports machine capacity,
 // sampled CPU utilization, and current
 // memory and root-disk usage.
 type Utilization struct {
-	Cores       int     `json:"cores"`
-	CPUUtil     float64 `json:"cpu_util"`
-	MemTotalGB  float64 `json:"mem_total_gb"`
-	MemUsedGB   float64 `json:"mem_used_gb"`
-	MemAvailGB  float64 `json:"mem_avail_gb"`
-	MemUtil     float64 `json:"mem_util"`
-	SwapUtil    float64 `json:"swap_util"`
-	DiskUsedGiB float64 `json:"-"`
+	Cores       int
+	CPUUtil     float64
+	MemUsedGB   float64
+	DiskUsedGiB float64
 }
 
 // Snapshot reads machine capacity, CPU
@@ -60,7 +56,6 @@ func Snapshot() (Utilization, error) {
 		return Utilization{}, fmt.Errorf("read disk stats: %w", err)
 	}
 	utilization := calculate(before, cpu, memory)
-	utilization.Cores = cpu.cores
 	utilization.DiskUsedGiB = float64(filesystem.Blocks-filesystem.Bfree) * float64(filesystem.Bsize) / (1 << 30)
 	return utilization, nil
 }
@@ -138,10 +133,6 @@ func parseMemory(reader io.Reader) (memoryStats, error) {
 			memory.totalKB = value
 		case "MemAvailable":
 			memory.availableKB = value
-		case "SwapTotal":
-			memory.swapTotalKB = value
-		case "SwapFree":
-			memory.swapFreeKB = value
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -153,23 +144,15 @@ func parseMemory(reader io.Reader) (memoryStats, error) {
 func calculate(before, after cpuStats, memory memoryStats) Utilization {
 	totalGiB := float64(memory.totalKB) / (1024 * 1024)
 	availableGiB := float64(memory.availableKB) / (1024 * 1024)
-	var memoryPercent float64
-	if memory.totalKB != 0 {
-		memoryPercent = float64(memory.totalKB-memory.availableKB) / float64(memory.totalKB) * 100
-	}
-	var swapPercent float64
-	if memory.swapTotalKB != 0 {
-		swapPercent = float64(memory.swapTotalKB-memory.swapFreeKB) / float64(memory.swapTotalKB) * 100
-	}
 	var cpuUtil float64
 	total := clampedSub(after.total, before.total)
 	if total != 0 {
 		cpuUtil = float64(clampedSub(after.busy, before.busy)) / float64(total) * 100
 	}
 	return Utilization{
-		CPUUtil:    cpuUtil,
-		MemTotalGB: totalGiB, MemUsedGB: totalGiB - availableGiB,
-		MemAvailGB: availableGiB, MemUtil: memoryPercent, SwapUtil: swapPercent,
+		Cores:     after.cores,
+		CPUUtil:   cpuUtil,
+		MemUsedGB: totalGiB - availableGiB,
 	}
 }
 

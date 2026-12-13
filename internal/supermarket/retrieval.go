@@ -8,14 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
 	"patel.codes/retrieval"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const (
@@ -72,9 +69,9 @@ func (s *Stores) PluginStatuses() []PluginStatus {
 	return []PluginStatus{{"wikipedia", s.WikiErr}, {"oeis", s.OeisErr}, {"erdos", s.ErdosErr}}
 }
 
-// NewStores loads local datasets in parallel without downloading missing data;
-// load errors degrade to 503.
-func NewStores(logger *slog.Logger, wikiMaxResults, oeisSearchCap, erdosMaxMatches int) *Stores {
+// NewStores loads local datasets in parallel without downloading
+// missing data; load errors degrade to 503.
+func NewStores(logger *slog.Logger, config *RetrievalConfig) *Stores {
 	s := new(Stores)
 
 	load := func(name string, fn func()) {
@@ -87,12 +84,7 @@ func NewStores(logger *slog.Logger, wikiMaxResults, oeisSearchCap, erdosMaxMatch
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		load("wiki", func() {
-			dir, err := wikiDataDir()
-			if err != nil {
-				s.WikiErr = err
-				return
-			}
-			s.Wiki, s.WikiErr = retrieval.NewWiki(dir, wikiMaxResults)
+			s.Wiki, s.WikiErr = retrieval.NewWiki(config.Wiki.CacheDir, config.Wiki.MaxResults)
 		})
 		if s.WikiErr != nil {
 			logger.Error("wiki store load failed; /wikipedia will degrade", "err", s.WikiErr)
@@ -100,12 +92,7 @@ func NewStores(logger *slog.Logger, wikiMaxResults, oeisSearchCap, erdosMaxMatch
 	})
 	wg.Go(func() {
 		load("oeis", func() {
-			dir, err := oeisDataDir()
-			if err != nil {
-				s.OeisErr = err
-				return
-			}
-			s.Oeis, s.OeisErr = retrieval.NewOeis(dir, oeisSearchCap)
+			s.Oeis, s.OeisErr = retrieval.NewOeis(config.Oeis.CacheDir, config.Oeis.SearchCap)
 		})
 		if s.OeisErr != nil {
 			logger.Error("oeis store load failed; /oeis will degrade", "err", s.OeisErr)
@@ -113,12 +100,7 @@ func NewStores(logger *slog.Logger, wikiMaxResults, oeisSearchCap, erdosMaxMatch
 	})
 	wg.Go(func() {
 		load("erdos", func() {
-			dir, err := erdosDataDir()
-			if err != nil {
-				s.ErdosErr = err
-				return
-			}
-			s.Erdos, s.ErdosErr = retrieval.NewErdos(dir, erdosMaxMatches)
+			s.Erdos, s.ErdosErr = retrieval.NewErdos(config.Erdos.CacheDir, config.Erdos.MaxMatches)
 		})
 		if s.ErdosErr != nil {
 			logger.Error("erdos store load failed; /erdos will degrade", "err", s.ErdosErr)
@@ -126,49 +108,6 @@ func NewStores(logger *slog.Logger, wikiMaxResults, oeisSearchCap, erdosMaxMatch
 	})
 	wg.Wait()
 	return s
-}
-
-func dataDir(envKey, subdir string) (string, error) {
-	if d := os.Getenv(envKey); d != "" {
-		return d, nil
-	}
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, subdir), nil
-}
-
-func wikiDataDir() (string, error)  { return dataDir("WIKI_CACHE_DIR", "wiki") }
-func oeisDataDir() (string, error)  { return dataDir("OEIS_CACHE_DIR", "oeis") }
-func erdosDataDir() (string, error) { return dataDir("ERDOS_CACHE_DIR", "erdos") }
-
-func ErdosCloneDir() (string, error) {
-	dir, err := erdosDataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "erdosproblems.git"), nil
-}
-
-func OeisCloneDir() (string, error) {
-	dir, err := oeisDataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "oeisdata.git"), nil
-}
-
-// WikiMaxResults reads the
-// WIKI_MAX_RESULTS env var, defaulting
-// to 100.
-func WikiMaxResults() int {
-	if s := os.Getenv("WIKI_MAX_RESULTS"); s != "" {
-		if n, err := strconv.Atoi(s); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 100
 }
 
 func (h *handlers) handleWikipedia(w http.ResponseWriter, req *http.Request) {

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/httpstate"
+	"patel.codes/llm/internal/vet/httpstate"
 )
 
 const flagClientPtr = `package a

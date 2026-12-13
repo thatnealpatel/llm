@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
 
 // buildJSON marshals the wire request for req under model
@@ -139,32 +139,30 @@ func TestBuildToolsStrict(t *testing.T) {
 	}{
 		{"tool_edit", true},
 		{"tool_write", true},
-		{"tool_bash", true},
+		{"tool_bash", false},
 		{"tool_fetch", true},
 		{"tool_arxiv", true},
 		{"tool_bug_report", true},
 		{"tool_openalex", false},
-		{tools.MessageName, true},
 		{"tool_think", false},
 		{"tool_nudge", true},
 		{"tool_read", false},
 		{"tool_search", false},
 		{"tool_subagent", false},
 		{"tool_task", false},
-		{"tool_ytop", false},
 		{"tool_yield", false},
 	}
-	message := tools.MessageTool().Definition()
-	schema, err := json.Marshal(message.Schema)
+	task := tools.TaskTool().Definition()
+	schema, err := json.Marshal(task.Schema)
 	if err != nil {
-		t.Fatalf("marshal %s schema: %v", message.Name, err)
+		t.Fatalf("marshal %s schema: %v", task.Name, err)
 	}
 	defs := make([]llm.ToolDef, len(cases))
 	for i, tc := range cases {
-		if tc.name == message.Name {
+		if tc.name == task.Name {
 			defs[i] = llm.ToolDef{
-				Name:        message.Name,
-				Description: message.Description,
+				Name:        task.Name,
+				Description: task.Description,
 				Schema:      schema,
 			}
 			continue
@@ -188,7 +186,7 @@ func TestBuildToolsStrict(t *testing.T) {
 		if got, ok := tool["strict"].(bool); !ok || got != tc.strict {
 			t.Errorf("tool %q strict = %v, want %v", tc.name, tool["strict"], tc.strict)
 		}
-		if tc.name != tools.MessageName {
+		if tc.name != tools.TaskName {
 			continue
 		}
 		parameters, ok := tool["parameters"].(map[string]any)
@@ -199,12 +197,12 @@ func TestBuildToolsStrict(t *testing.T) {
 			t.Errorf("%s additionalProperties = %v, want %v", tc.name, got, want)
 		}
 		required, _ := parameters["required"].([]any)
-		if len(required) != 2 || !slices.Contains(required, "target") || !slices.Contains(required, "body") {
-			t.Errorf("%s required = %v, want exactly target and body", tc.name, parameters["required"])
+		if len(required) != 1 || required[0] != "op" {
+			t.Errorf("%s required = %v, want only op", tc.name, parameters["required"])
 		}
 		properties, _ := parameters["properties"].(map[string]any)
-		if len(properties) != 2 || properties["target"] == nil || properties["body"] == nil {
-			t.Errorf("%s properties = %v, want exactly target and body", tc.name, parameters["properties"])
+		if len(properties) != 4 || properties["op"] == nil || properties["lines"] == nil || properties["target"] == nil || properties["body"] == nil {
+			t.Errorf("%s properties = %v, want op, target, lines, and body", tc.name, parameters["properties"])
 		}
 	}
 }
@@ -260,7 +258,7 @@ func TestBuildRequestToolRestrictions(t *testing.T) {
 			Schema:      jsontext.Value(`{"type":"object","properties":{}}`),
 		},
 		{
-			Name:        tools.MessageName,
+			Name:        tools.TaskName,
 			Description: "steer",
 			Schema:      jsontext.Value(`{"type":"object","properties":{}}`),
 		},
@@ -279,8 +277,8 @@ func TestBuildRequestToolRestrictions(t *testing.T) {
 		},
 		{
 			name:    "Coordinate",
-			allowed: []string{tools.MessageName},
-			choice:  map[string]any{"type": "allowed_tools", "mode": "auto", "tools": []any{map[string]any{"type": "function", "name": tools.MessageName}}},
+			allowed: []string{tools.TaskName},
+			choice:  map[string]any{"type": "allowed_tools", "mode": "auto", "tools": []any{map[string]any{"type": "function", "name": tools.TaskName}}},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestRegisteredCompactionDefaults(t *testing.T) {
@@ -131,6 +131,8 @@ func TestGPTFamiliesAndDistinctVersions(t *testing.T) {
 		{"gpt-6.1-sol", "gpt-sol"},
 		{"gpt-6.2-sol", "gpt-sol"},
 		{"gpt-6-astra", "gpt-astra"},
+		{"gpt-6.3-astra", "gpt-astra"},
+		{"gpt-6.1-terra", "gpt-terra"},
 		{"gpt-5.6-luna", "gpt-luna"},
 		{"gpt-sol", ""},
 		{"deepseek/deepseek-v4-pro-0813", ""},

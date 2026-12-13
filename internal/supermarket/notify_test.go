@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"patel.codes/yah/internal/hermes"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/hermes"
+	"patel.codes/llm/internal/security"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/types/key"
@@ -494,7 +494,7 @@ func testCLWatcher(transport http.RoundTripper, logger *slog.Logger) *clWatcher 
 	watcher := newCLWatcher(&local.Client{
 		Transport: transport,
 		OmitAuth:  true,
-	}, logger)
+	}, logger, &Config{})
 	watcher.client.Transport = transport
 	return watcher
 }

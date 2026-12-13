@@ -10,7 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/agent"
+	"patel.codes/llm/internal/agent"
 )
 
 func (m *model) autocompactCommand(args []string) tea.Cmd {

@@ -8,7 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/agent"
+	"patel.codes/llm/internal/agent"
 )
 
 func TestForkResultDoesNotQuitOrReplaceSession(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var overflowName = regexp.MustCompile(`^([a-zA-Z0-9_]+)-([a-zA-Z]+)\.txt$`)

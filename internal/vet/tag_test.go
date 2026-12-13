@@ -13,7 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/printf"
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet/deaderr"
+	"patel.codes/llm/internal/vet/deaderr"
 )
 
 func loadExemptionFixtures(t *testing.T, srcs map[string]string) map[string][]*packages.Package {

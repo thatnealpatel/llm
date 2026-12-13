@@ -356,6 +356,8 @@ func TestClamp(t *testing.T) {
 		{"BetweenClampsDown", EffortXHigh, graded, EffortHigh},
 		{"BelowSupportPassesThrough", EffortNone, graded, EffortNone},
 		{"MandatoryBlocksNone", EffortNone, mandatory, EffortLow},
+		{"CodexAstra63None", EffortNone, codexCaps["gpt-6.3-astra"], EffortLow},
+		{"CodexTerraMinimal", EffortMinimal, codexCaps["gpt-6.1-terra"], EffortNone},
 		{"CodexSolNone", EffortNone, codexCaps["gpt-6.1-sol"], EffortLow},
 		{"CodexSolMinimal", EffortMinimal, codexCaps["gpt-6.1-sol"], EffortLow},
 		{"CodexLunaMinimal", EffortMinimal, codexCaps["gpt-5.6-luna"], EffortNone},

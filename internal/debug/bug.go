@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 // MaxBugReportMarkdownBytes is the tool

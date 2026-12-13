@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func beginDispatchedObservation(t *testing.T, backend string) (*inferenceObs, int) {
@@ -140,7 +140,8 @@ func TestInferenceEmitPublishesUsageRowsOnly(t *testing.T) {
 	defer srv.Close()
 
 	journal := &inferenceJournal{
-		logger: slog.New(slog.DiscardHandler),
+		traffic: new(inferenceTraffic),
+		logger:  slog.New(slog.DiscardHandler),
 		publisher: &generationPublisher{
 			endpoint: srv.URL + "/generations",
 			client:   srv.Client(),
@@ -202,7 +203,8 @@ func TestInferenceEmitPopulatesLatency(t *testing.T) {
 	defer srv.Close()
 
 	journal := &inferenceJournal{
-		logger: slog.New(slog.DiscardHandler),
+		traffic: new(inferenceTraffic),
+		logger:  slog.New(slog.DiscardHandler),
 		publisher: &generationPublisher{
 			endpoint: srv.URL + "/generations",
 			client:   srv.Client(),

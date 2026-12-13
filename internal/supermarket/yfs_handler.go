@@ -15,10 +15,10 @@ import (
 
 	"tailscale.com/client/tailscale/apitype"
 
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfspath"
 )
 
 func (a *yfsAuthority) routeYFS(srv *yetwork.YetworkServer, peers yfsWhoIs) {

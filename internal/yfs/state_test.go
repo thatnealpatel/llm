@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/yfspath"
 )
 
 func TestForgetManagedRecords(t *testing.T) {

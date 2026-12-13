@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/testsleep"
+	"patel.codes/llm/internal/vet/testsleep"
 )
 
 const outsideBubble = `package outside

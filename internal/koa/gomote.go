@@ -2,18 +2,17 @@ package koa
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func (k *koa) gomote(ctx context.Context, verb string, args []string) error {
 	if verb == "create" && (len(args) != 1 || !security.ValidGomoteName(args[0])) {
-		return errors.New("usage: koa gomote create BUILDER")
+		return errUsage
 	}
 	if verb == "builders" && len(args) != 0 {
-		return errors.New("usage: koa gomote builders")
+		return errUsage
 	}
 	base, err := k.base(ctx, security.TagProxy)
 	if err != nil {

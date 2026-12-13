@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const logPostTimeout = 5 * time.Second

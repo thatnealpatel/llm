@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfspath"
 )
 
 func workspaceProject(home, project string, p policy) (string, string, error) {
@@ -43,6 +43,20 @@ func mappedProject(p policy, name string) (string, string) {
 func workspaceStore(home, mapped string) string {
 	key := filepath.Base(filepath.Dir(yfspath.PolicyFile(mapped)))
 	return filepath.Join(home, ".yah", "vcs", key)
+}
+
+// HistoryStore returns the existing jj store keyed to this
+// exact directory.
+func HistoryStore(home, directory string) (string, error) {
+	repo := workspaceStore(home, directory)
+	info, err := os.Stat(filepath.Join(repo, ".jj"))
+	if err != nil {
+		return "", fmt.Errorf("open jj history for %q: %w", directory, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("no jj history store for %q", directory)
+	}
+	return repo, nil
 }
 
 func initStore(ctx context.Context, repo string, peers yetwork.StatusClient, project string) (string, error) {

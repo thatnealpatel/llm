@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-	"patel.codes/yah/internal/vet/nolatest"
+	"patel.codes/llm/internal/vet/nolatest"
 )
 
 const flaggedSrc = `package consumer

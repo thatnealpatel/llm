@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"patel.codes/yah/internal/cortex"
+	"patel.codes/llm/internal/cortex"
 )
 
 type fetchFormatter struct{}

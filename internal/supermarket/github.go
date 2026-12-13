@@ -14,12 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const (
-	issueCloseQueueSize  = 100
 	issueCloseTimeout    = 45 * time.Second
 	issueCommentTimeout  = 45 * time.Second
 	issueRetryCooldown   = time.Minute
@@ -32,7 +31,6 @@ var (
 	issueProject          = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	errIssueProject       = errors.New("Gerrit project is not a GitHub repository name")
 	errIssueCloseStatus   = errors.New("unexpected issue close status")
-	errIssueCloseQueue    = errors.New("issue close queue is full")
 	issueMention          = regexp.MustCompile(`\b\w+[ \t]+#([0-9]+)\b`)
 	errIssueCommit        = errors.New("missing Gerrit commit message")
 	errIssueCommentStatus = errors.New("unexpected issue comment status")
@@ -214,25 +212,6 @@ func (w *clWatcher) issueRequest(ctx context.Context, method, target string, bod
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return w.client.Do(req)
-}
-
-func (w *clWatcher) queueIssueClosure(cl watchedCL) {
-	select {
-	case w.issueClosures <- cl:
-	default:
-		w.logger.Warn("queue merged CL issues", "cl", cl.Number, "project", cl.Project, "issue", "unknown", "err", errIssueCloseQueue)
-	}
-}
-
-func (w *clWatcher) runIssueClosures(ctx context.Context) {
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case cl := <-w.issueClosures:
-			w.closeFixedIssues(ctx, cl)
-		}
-	}
 }
 
 func (w *clWatcher) closeFixedIssues(ctx context.Context, cl watchedCL) {

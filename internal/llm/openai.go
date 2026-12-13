@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/tokenizer"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/tokenizer"
 )
 
 const openRouterGenerationIDHeader = "X-Generation-Id"

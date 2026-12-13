@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 const testProxyConfigTOML = `telegram_chat_id = -1001234567890

@@ -7,7 +7,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 const httptestPkg = "net/http/httptest"

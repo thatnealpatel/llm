@@ -15,17 +15,14 @@ import (
 	"syscall"
 	"time"
 
-	"patel.codes/yah/internal/gerrit"
-)
-
-const (
-	goRefreshInterval = time.Minute
-	goRefreshTimeout  = 3 * time.Minute
+	"patel.codes/llm/internal/gerrit"
 )
 
 var errGoDiverged = errors.New("Gerrit head is not an ancestor of the upstream head")
 
 type goRefresher struct {
+	interval time.Duration
+	timeout  time.Duration
 	project  string
 	dir      string
 	upstream string
@@ -34,10 +31,12 @@ type goRefresher struct {
 	logger   *slog.Logger
 }
 
-func newGoRefresher(root, project string, logger *slog.Logger) *goRefresher {
+func newGoRefresher(root, project string, interval, timeout time.Duration, logger *slog.Logger) *goRefresher {
 	target := defaultGerritTarget()
 	target.Path = "/gerrit/a"
 	return &goRefresher{
+		interval: interval,
+		timeout:  timeout,
 		project:  project,
 		dir:      filepath.Join(root, "upstreams", project+".git"),
 		upstream: "https://go.googlesource.com/" + project,
@@ -48,13 +47,13 @@ func newGoRefresher(root, project string, logger *slog.Logger) *goRefresher {
 }
 
 func (r *goRefresher) run(ctx context.Context) {
-	ticker := time.NewTicker(goRefreshInterval)
+	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		cycleCtx, cancel := context.WithTimeout(ctx, goRefreshTimeout)
+		cycleCtx, cancel := context.WithTimeout(ctx, r.timeout)
 		err := r.refresh(cycleCtx)
 		cancel()
 		if err != nil && ctx.Err() == nil {

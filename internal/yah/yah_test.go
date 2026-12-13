@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -28,12 +29,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
 )
 
 func testBaseline(t *testing.T) store.RuntimeBaseline {
@@ -74,7 +75,7 @@ func TestWriteJSONAnswer(t *testing.T) {
 
 func TestFreshMainCompactionUsesStartupModel(t *testing.T) {
 	t.Parallel()
-	noDefault := *llm.CodexLuna
+	noDefault := *llm.CodexGPT56Luna
 	noDefault.Compaction = 0
 	for _, test := range []struct {
 		name  string
@@ -259,33 +260,47 @@ func TestDecodeHistoryWire(t *testing.T) {
 	}
 }
 
-func TestBuildToolsAllowlist(t *testing.T) {
-	t.Setenv("YAH_TOOLS", "write:read:write:unknown")
-	got, err := agent.RegisteredToolNames(buildTools("s", &buildToolsDeps{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"tool_read", "tool_write"}; !slices.Equal(got, want) {
-		t.Errorf("registered tools = %v, want %v", got, want)
-	}
-}
-
-func TestBuildToolsPromptTemplateParity(t *testing.T) {
-	t.Setenv("YAH_TOOLS", "")
-	registered, err := agent.RegisteredToolNames(buildTools("s", &buildToolsDeps{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := len(registered), 14; got != want {
+func TestBuildTools(t *testing.T) {
+	all := cortex.ToolTemplateNames()
+	if got, want := len(all), 12; got != want {
 		t.Errorf("maximal tool count = %d, want %d (Codex catalog budget; #998)", got, want)
 	}
-	if want := cortex.ToolTemplateNames(); !slices.Equal(registered, want) {
-		t.Errorf("registered tools = %v, prompt templates = %v", registered, want)
+	for _, tt := range []struct {
+		name     string
+		noTools  string
+		bashOnly string
+		want     []string
+	}{
+		{name: "Default", want: all},
+		{
+			name:     "BashOnly",
+			bashOnly: "1",
+			want:     []string{"tool_bash", "tool_task", "tool_yield"},
+		},
+		{name: "NoTools", noTools: "1"},
+		{
+			name:     "NoToolsWins",
+			noTools:  "1",
+			bashOnly: "1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("YAH_NO_TOOLS", tt.noTools)
+			t.Setenv("YAH_BASH_ONLY", tt.bashOnly)
+			got, err := agent.RegisteredToolNames(buildTools("s", &buildToolsDeps{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("registered tools = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
 func TestBuildToolsCodexStrictSchemas(t *testing.T) {
-	t.Setenv("YAH_TOOLS", "")
+	t.Setenv("YAH_NO_TOOLS", "")
+	t.Setenv("YAH_BASH_ONLY", "")
 	synctest.Test(t, func(t *testing.T) {
 		configured := buildTools("session", &buildToolsDeps{})
 		wantNames, err := agent.RegisteredToolNames(configured)
@@ -426,13 +441,13 @@ func TestResolveModelUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveModel: %v", err)
 	}
-	if got, want := m.ModelID, "gpt-6.2-sol"; got != want {
+	if got, want := m.ModelID, "gpt-6.3-astra"; got != want {
 		t.Errorf("ModelID = %q, want %q", got, want)
 	}
 	if got, want := m.URI, "http://proxy.example"; got != want {
 		t.Errorf("URI = %q, want %q", got, want)
 	}
-	if got, want := m.Effort, llm.EffortHigh; got != want {
+	if got, want := m.Effort, llm.EffortMedium; got != want {
 		t.Errorf("Effort = %q, want %q", got, want)
 	}
 }
@@ -725,47 +740,41 @@ func TestMainInformationalCommands(t *testing.T) {
 	if diagnostics.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", diagnostics.String())
 	}
-	if !strings.Contains(help.String(), "  yah help\n") {
-		t.Errorf("help does not advertise yah help: %q", help.String())
-	}
-	for _, args := range [][]string{{"help", "fs"}, {"fs", "--help"}, {"fs", "workspace", "--help"}} {
-		var topic bytes.Buffer
-		if err := Main(t.Context(), args, nil, &topic, &diagnostics, nil); err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		files, _, _ := strings.Cut(help.String(), "\nSystem prompt files:")
-		_, files, _ = strings.Cut(files, "\nFiles:\n")
-		if got, want := topic.String(), "Files:\n"+files; got != want {
-			t.Errorf("%v: got %q, want %q", args, got, want)
-		}
+	if !strings.Contains(help.String(), "yah help <command>") {
+		t.Error("missing help idiom")
 	}
 	for _, alias := range []string{"-h", "-help", "--help"} {
-		if strings.Contains(help.String(), "  "+alias+"\n") {
-			t.Errorf("help advertises %s", alias)
+		var out, diag bytes.Buffer
+		if err := Main(t.Context(), []string{alias}, nil, &out, &diag, nil); err != flag.ErrHelp || out.Len() != 0 || diag.String() != help.String() {
+			t.Errorf("%s: err=%v stdout=%q stderr=%q", alias, err, &out, &diag)
 		}
 	}
-	for _, command := range []string{"-h", "-help", "--help", "version"} {
-		t.Run(command, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			if err := Main(t.Context(), []string{command}, strings.NewReader(""), &stdout, &stderr, nil); err != nil {
-				t.Fatalf("Main: %v", err)
-			}
-			if command != "version" {
-				if got, want := stdout.String(), help.String(); got != want {
-					t.Errorf("stdout = %q, want %q", got, want)
-				}
-				if stderr.Len() != 0 {
-					t.Errorf("stderr = %q, want empty", stderr.String())
-				}
-			} else {
-				if got, want := stderr.String(), ""; got != want {
-					t.Errorf("stderr = %q, want %q", got, want)
-				}
-				if got, want := stdout.String(), fmt.Sprintf("yah %s\n", security.BuildVersion()); got != want {
-					t.Errorf("version = %q, want %q", got, want)
-				}
-			}
-		})
+	for _, name := range []string{"edit", "fs", "fs workspace", "fs log", "logs query", "logs follow"} {
+		args := strings.Fields(name)
+		var out, diag bytes.Buffer
+		if err := Main(t.Context(), append([]string{"help"}, args...), nil, &out, &diag, nil); err != nil {
+			t.Fatalf("help %s: %v", name, err)
+		}
+		usage, details, _ := strings.Cut(out.String(), "\n\n")
+		if !strings.HasPrefix(usage, "Usage: yah "+name) || details == "" || diag.Len() != 0 {
+			t.Errorf("help %s: stdout=%q stderr=%q", name, &out, &diag)
+		}
+		out.Reset()
+		err := Main(t.Context(), append(args, "--help"), nil, &out, &diag, nil)
+		want := "usage: " + strings.TrimPrefix(usage, "Usage: ") + "\nRun 'yah help " + name + "' for details.\n"
+		if err != flag.ErrHelp || out.Len() != 0 || diag.String() != want {
+			t.Errorf("%s --help: err=%v stdout=%q stderr=%q, want %q", name, err, &out, &diag, want)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if err := Main(t.Context(), []string{"version"}, nil, &stdout, &stderr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stderr.String(), ""; got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+	if got, want := stdout.String(), fmt.Sprintf("yah %s\n", security.BuildVersion()); got != want {
+		t.Errorf("version = %q, want %q", got, want)
 	}
 }
 

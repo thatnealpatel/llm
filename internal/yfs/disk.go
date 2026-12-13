@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/yfspath"
 )
 
 // Every shared-tree component is opened relative to a pinned directory with

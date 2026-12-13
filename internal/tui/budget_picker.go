@@ -7,7 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"patel.codes/yah/internal/agent"
+	"patel.codes/llm/internal/agent"
 )
 
 var budgetPresets = []int{0, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 128000}

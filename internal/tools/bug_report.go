@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"text/template"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/security"
 )
 
 var (

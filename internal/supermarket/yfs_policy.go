@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/yfspath"
 )
 
 var (

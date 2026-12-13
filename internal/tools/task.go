@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -15,29 +14,25 @@ import (
 const (
 	TaskName = "tool_task"
 
-	taskDescription = `Manage this agent's background tool calls and subagents.`
+	taskDescription = `Manage background commands and subagents.`
 )
 
 var taskSchema = Parameters{Properties: map[string]Property{
 	"op": {
 		Type:        "string",
-		Enum:        []string{"start", "list", "tail", "cancel", "inspect"},
-		Description: "Operation: start launches a tool in the background; list reports this agent's tasks and direct child subagents; tail returns recent output without waiting; cancel requests cancellation of the local task and all direct child subagents with the slug; inspect returns a point-in-time JSON snapshot of all matching direct child subagents and their active foreground calls.",
+		Enum:        []string{"list", "tail", "cancel", "inspect", "message"},
+		Description: "List live work, tail command output, cancel all matching commands and direct children, inspect matching direct children and their active foreground calls, or send a message.",
 	},
-	"tool":            {Type: "string", Description: "Bare registered tool name, such as tool_bash, without a namespace prefix. Required for start."},
-	"input":           {Type: "object", Description: "The input to pass to the tool (required for start)."},
-	"slug":            {Type: "string", Description: "A short identifier (required for start, tail, cancel, inspect); cancel affects every local task and direct child subagent match, while inspect returns direct child matches only."},
-	"timeout_seconds": {Type: "integer", Description: "Timeout in seconds for start (default 900, 0 means owner-bound)."},
-	"lines":           {Type: "integer", Description: "Number of tail lines to return (default 20)."},
+	"target": {Type: "string", Description: "Command or direct child slug. For message, use a recipient allowed by your role. Required except for list."},
+	"lines":  {Type: "integer", Description: "Number of tail lines to return (default 20)."},
+	"body":   {Type: "string", Description: "Message text (required for message)."},
 }, Required: []string{"op"}}
 
 type TaskRequest struct {
-	Op             string
-	Tool           string
-	Input          jsontext.Value
-	Slug           string
-	TimeoutSeconds *int
-	Lines          *int
+	Op     string `json:"op"`
+	Target string `json:"target"`
+	Lines  int    `json:"lines"`
+	Body   string `json:"body"`
 }
 
 type TaskResponse struct {
@@ -72,11 +67,11 @@ type TaskToolInspection struct {
 	StartedAt time.Time      `json:"started_at"`
 }
 
-func TaskCancelResponse(slug string, tasks, children int, noWork error) TaskResponse {
+func TaskCancelResponse(target string, tasks, children int, noWork error) TaskResponse {
 	if tasks == 0 && children == 0 {
-		return TaskResponse{Error: fmt.Errorf("%w: %s", noWork, slug)}
+		return TaskResponse{Error: fmt.Errorf("%w: %s", noWork, target)}
 	}
-	return TaskResponse{Output: fmt.Sprintf("Cancellation requested for slug %q (tasks=%d, subagents=%d).", slug, tasks, children)}
+	return TaskResponse{Output: fmt.Sprintf("Cancellation requested for target %q (tasks=%d, subagents=%d).", target, tasks, children)}
 }
 
 func TaskListResponse(entries []TaskListEntry, children []TaskChildEntry, now time.Time) TaskResponse {
@@ -114,55 +109,38 @@ func TaskInspectResponse(inspections []TaskInspection) TaskResponse {
 	return TaskResponse{Output: string(output)}
 }
 
-type taskInput struct {
-	Op      string         `json:"op"`
-	Tool    string         `json:"tool"`
-	Input   jsontext.Value `json:"input"`
-	Slug    string         `json:"slug"`
-	Timeout *int           `json:"timeout_seconds"`
-	Lines   *int           `json:"lines"`
-}
-
 var taskSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func TaskTool() *Function {
 	return NewFunction(&Definition{
-		Name: TaskName, Description: taskDescription, Schema: taskSchema,
-		SpillThreshold: 0.10, Verb: "&", Formatter: taskFormatter{},
+		Name:           TaskName,
+		Description:    taskDescription,
+		Schema:         taskSchema,
+		SpillThreshold: 0.10,
+		Verb:           "&",
+		Formatter:      taskFormatter{},
 	}, runTask)
 }
 
 func runTask(ctx context.Context, raw jsontext.Value) Result {
-	in, err := Unmarshal[taskInput](taskSchema, raw)
+	in, err := Unmarshal[TaskRequest](taskSchema, raw)
 	if err != nil {
 		return Result{Error: fmt.Errorf("invalid input: %w", err)}
 	}
-	if in.Op != "list" {
-		if !taskSlugPattern.MatchString(in.Slug) {
-			return Result{Error: fmt.Errorf("invalid task slug: %q", in.Slug)}
+	switch in.Op {
+	case "message":
+		return runMessage(ctx, MessageRequest{Target: in.Target, Body: in.Body})
+	case "tail", "cancel", "inspect":
+		if !taskSlugPattern.MatchString(in.Target) {
+			return Result{Error: fmt.Errorf("invalid task target: %q", in.Target)}
 		}
+	case "list":
+	default:
+		return Result{Error: fmt.Errorf("invalid task operation: %q", in.Op)}
 	}
-	if in.Op == "start" && in.Tool == "" {
-		return Result{Error: errors.New("start requires a tool")}
-	}
-	handler := taskHandler(ctx)
-	response := handler(ctx, TaskRequest{
-		Op:             in.Op,
-		Tool:           in.Tool,
-		Input:          in.Input,
-		Slug:           in.Slug,
-		TimeoutSeconds: in.Timeout,
-		Lines:          in.Lines,
-	})
-	if response.Error == nil {
-		switch in.Op {
-		case "start":
-			response.Output = fmt.Sprintf("Task %q started (tool=%s).", in.Slug, in.Tool)
-		case "tail":
-			if response.Output == "" {
-				response.Output = "(no output yet)"
-			}
-		}
+	response := taskHandler(ctx)(ctx, in)
+	if response.Error == nil && in.Op == "tail" && response.Output == "" {
+		response.Output = "(no output yet)"
 	}
 	return Result{Output: response.Output, Error: response.Error}
 }
@@ -170,18 +148,12 @@ func runTask(ctx context.Context, raw jsontext.Value) Result {
 type taskFormatter struct{}
 
 func (taskFormatter) Summary(input jsontext.Value, output string) string {
-	var in taskInput
+	var in TaskRequest
 	if err := json.Unmarshal(input, &in); err != nil {
 		return ""
 	}
 	if in.Op == "list" {
 		return fmt.Sprintf("list · agents=%d · tools=%d", strings.Count(output, " subagent="), strings.Count(output, " tool="))
 	}
-	parts := make([]string, 0, 3)
-	for _, value := range []string{in.Op, in.Slug, in.Tool} {
-		if value != "" {
-			parts = append(parts, value)
-		}
-	}
-	return strings.Join(parts, " ")
+	return strings.TrimSpace(in.Op + " " + in.Target)
 }

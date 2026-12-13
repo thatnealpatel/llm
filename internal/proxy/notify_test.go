@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestNotify(t *testing.T) {

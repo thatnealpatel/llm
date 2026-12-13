@@ -12,9 +12,89 @@ import (
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/tools"
 )
+
+func TestBashForegroundDeadline(t *testing.T) {
+	t.Parallel()
+	events := make(chan Event, 8)
+	bash := tools.BashTool()
+	running := startLaneAgent(t, Params{
+		Root:  t.TempDir(),
+		Tools: []tools.Tool{bash, tools.TaskTool()},
+		Sink:  func(event Event) { events <- event },
+	})
+	result := laneBash(t, running.agent, "", "printf ready; exec sleep 30", new(1))
+	if !errors.Is(result.Error, context.DeadlineExceeded) || !strings.Contains(result.Output, "ready") {
+		t.Fatalf("foreground result = %+v, want partial output and timeout", result)
+	}
+	if got := result.BashExecution; got == nil || !got.ProcessExited || !got.ScopeStoppedOrAbsent {
+		t.Fatalf("cleanup = %+v, want process and scope stopped", got)
+	}
+	start, done := (<-events).Tool, (<-events).Tool
+	if start.Phase != ToolStart || start.Timeout != time.Second || start.TaskSlug != "" || done.Phase != ToolDone || done.Terminal.Outcome != OutcomeTimeout {
+		t.Errorf("foreground events = %+v, %+v", start, done)
+	}
+	if got := busPendingForTest(t, running.agent); got != 0 {
+		t.Errorf("foreground completion messages = %d, want 0", got)
+	}
+}
+
+func TestBashBackgroundManagement(t *testing.T) {
+	t.Parallel()
+	events := make(chan ToolEvent, 8)
+	running := startLaneAgent(t, Params{
+		Root:  t.TempDir(),
+		Tools: []tools.Tool{tools.BashTool(), tools.TaskTool()},
+		Sink: func(event Event) {
+			if event.Kind == EventTool && event.Tool.TaskSlug != "" {
+				events <- event.Tool
+			}
+		},
+	})
+	a := running.agent
+	if result := laneBash(t, a, "build", "echo ready; exec sleep 30", new(20)); result.Error != nil {
+		t.Fatalf("start command: %v", result.Error)
+	}
+	start, progress := <-events, <-events
+	if start.Phase != ToolStart || start.TaskSlug != "build" || progress.Phase != ToolProgress || progress.Output != "ready\n" {
+		t.Fatalf("background events = %+v, %+v", start, progress)
+	}
+	executor := newToolExecutor(a, turnInput{model: *laneModel(), provider: a.provider})
+	for _, op := range []string{"tail", "cancel"} {
+		_, result, _ := executor.runTool(t.Context(), toolRequest{
+			Tool:  tools.TaskName,
+			Input: jsontext.Value(`{"op":"` + op + `","target":"build"}`),
+		})
+		if result.Error != nil {
+			t.Fatalf("%s command: %v", op, result.Error)
+		}
+		if op == "tail" && result.Output != "ready\n" {
+			t.Errorf("tail = %q, want ready line", result.Output)
+		}
+	}
+	if done := <-events; done.Phase != ToolDone || done.CallID != start.CallID || done.Terminal.Outcome != OutcomeCancelled {
+		t.Errorf("terminal event = %+v, want cancellation of %s", done, start.CallID)
+	}
+	if got := laneTakeBus(t, a); len(got) != 1 || got[0].SenderSlug != "build" || !strings.Contains(got[0].Content, "ready") {
+		t.Errorf("completion messages = %+v, want one build result with partial output", got)
+	}
+}
+
+func TestBashBackgroundRequiresTask(t *testing.T) {
+	bash := tools.BashTool()
+	running := startLaneAgent(t, Params{Tools: []tools.Tool{bash}})
+	if defs := toolDefsFor(running.agent.tools); strings.Contains(string(defs[0].Schema), `"background"`) {
+		t.Errorf("unexpected background option: %s", defs[0].Schema)
+	}
+	if result := laneBash(t, running.agent, "job", "true", nil); result.Error == nil {
+		t.Error("background command accepted without tool_task")
+	}
+	if _, ok := bash.Definition().Schema.Properties["background"]; !ok {
+		t.Error("shared Bash schema modified")
+	}
+}
 
 func TestSpillMetadataEnrichesResults(t *testing.T) {
 	for _, mode := range []string{"Foreground", "Task"} {
@@ -23,14 +103,14 @@ func TestSpillMetadataEnrichesResults(t *testing.T) {
 				classifier := &spillMetadataProvider{response: spillMetadataResponse(`{"summary":"repository search results"}`)}
 				content := `{"matches":[{"path":"internal/agent/task.go"}]}`
 				worker := &testTool{
-					Name: "spill", Background: true, Schema: tools.Parameters{}, SpillThreshold: 0.00001,
+					Name: tools.BashName, Schema: tools.Parameters{}, SpillThreshold: 0.00001,
 					RunFunc: func(context.Context, jsontext.Value) tools.Result { return tools.Result{Output: content} },
 				}
 				events := make(chan Event, 4)
 				running := startLaneAgent(t, Params{
 					Root:       t.TempDir(),
 					SessionID:  testArtifactSession(t, "spill-enrich"),
-					Tools:      []tools.Tool{worker},
+					Tools:      []tools.Tool{worker, tools.TaskTool()},
 					Models:     testModels(t),
 					Catalog:    stubCatalog(),
 					Sink:       func(event Event) { events <- event },
@@ -44,8 +124,8 @@ func TestSpillMetadataEnrichesResults(t *testing.T) {
 					})
 					path, result, _ := executor.runTool(t.Context(), toolRequest{
 						AgentID: running.agent.id,
-						Tool:    "spill",
-						Input:   jsontext.Value(`{}`),
+						Tool:    tools.BashName,
+						Input:   jsontext.Value(`{"command":"spill"}`),
 					})
 					output = result.Output
 					stored, err := os.ReadFile(path)
@@ -56,12 +136,7 @@ func TestSpillMetadataEnrichesResults(t *testing.T) {
 						t.Errorf("spill content = %q, want %q", got, want)
 					}
 				} else {
-					if response := laneTask(t, running.agent, tools.TaskRequest{
-						Op:    "start",
-						Tool:  "spill",
-						Slug:  "metadata",
-						Input: jsontext.Value(`{}`),
-					}); response.Error != nil {
+					if response := laneBash(t, running.agent, "metadata", "spill", nil); response.Error != nil {
 						t.Fatalf("start spill task: %v", response.Error)
 					}
 					synctest.Wait()
@@ -158,7 +233,7 @@ func TestSpillMetadataLocalFallback(t *testing.T) {
 			if test.name == "Cancelled" {
 				cancel()
 			}
-			completed := executor.completeToolCall(toolCall{}, toolRequest{Tool: "spill"}, tools.Result{Output: content}, nil, ctx)
+			completed := executor.completeToolCall(newToolCall(toolRequest{Tool: "spill"}), tools.Result{Output: content}, nil, ctx)
 			assertSpillMetadata(t, completed.result.Output, "json", "")
 		})
 	}
@@ -179,7 +254,11 @@ func TestBugReportInvocationUsesAssignedSlugAndModel(t *testing.T) {
 		id:      "worker-id",
 	}, turnInput{model: *laneModel()})
 	input := jsontext.Value(`{"content":"# report\nbody"}`)
-	if result, err := executor.executeToolResult(t.Context(), newToolCall("worker-id", "", report.Definition().Name, input, 0)); err != nil {
+	if result, err := executor.executeToolResult(t.Context(), newToolCall(toolRequest{
+		AgentID: "worker-id",
+		Tool:    report.Definition().Name,
+		Input:   input,
+	})); err != nil {
 		t.Fatalf("execute bug report: %v", err)
 	} else if result.Error != nil {
 		t.Fatalf("bug report: %v", result.Error)

@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 // frame renders one SSE event/data frame,
@@ -51,6 +52,9 @@ func TestParseStreamLifecycle(t *testing.T) {
 	}
 	if got, want := out.Status, "completed"; got != want {
 		t.Errorf("status: got %q, want %q", got, want)
+	}
+	if got, want := out.GenerationID, "resp_1"; got != want {
+		t.Errorf("generation id: got %q, want %q", got, want)
 	}
 	if got, want := streamed, "Hello"; got != want {
 		t.Errorf("streamed deltas: got %q, want %q", got, want)
@@ -234,6 +238,22 @@ func TestParseStreamFailed(t *testing.T) {
 	}
 	if got := se.Error(); !strings.Contains(got, "resets_at 1712345678") { //yah:exempt errprose: Reset timestamp visibility is checked separately from typed error fields.
 		t.Errorf("error text %q, want it to carry resets_at for Cd4", got)
+	}
+	if got, want := se.Fields, []string{"code", "message", "plan_type", "resets_at"}; !slices.Equal(got, want) {
+		t.Errorf("error fields: got %q, want %q", got, want)
+	}
+}
+
+func TestParseStreamEmptyErrorFrameIsNotTerminal(t *testing.T) {
+	out, _, err := collect(t, []string{frame(eventError, `{}`)})
+	if !errors.Is(err, errStreamTruncated) {
+		t.Fatalf("parseStream: got %v, want %v", err, errStreamTruncated)
+	}
+	if got := out.Stream.TerminalEvent; got != "" {
+		t.Errorf("terminal event = %q, want empty", got)
+	}
+	if got, want := out.Stream.OtherEvents, []string{eventError}; !slices.Equal(got, want) {
+		t.Errorf("other events: got %q, want %q", got, want)
 	}
 }
 

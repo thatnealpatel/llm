@@ -21,10 +21,10 @@ import (
 	"github.com/google/uuid"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"patel.codes/yah/internal/agent"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 func TestHeadlessFinal(t *testing.T) {
@@ -70,10 +70,9 @@ type headlessTaskTool struct {
 
 func (p *headlessTaskTool) Definition() *tools.Definition {
 	return &tools.Definition{
-		Name:       "work",
-		Verb:       "work",
-		Background: true,
-		Schema:     tools.Parameters{Properties: map[string]tools.Property{}},
+		Name:   tools.BashName,
+		Verb:   "work",
+		Schema: tools.Parameters{Properties: map[string]tools.Property{}},
 	}
 }
 
@@ -103,7 +102,7 @@ func (p *headlessTaskProvider) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	switch p.calls.Add(1) {
 	case 1:
-		writeHeadlessTool(w, tools.TaskName, `{"op":"start","tool":"work","input":{},"slug":"work"}`)
+		writeHeadlessTool(w, tools.BashName, `{"command":"work","background":"work"}`)
 	case 2:
 		if p.yield {
 			writeHeadlessTool(w, "tool_yield", `{}`)

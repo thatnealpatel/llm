@@ -138,7 +138,7 @@ func TestRunGerritDispatchErrors(t *testing.T) {
 
 func TestRunNonGerritIgnoresTarget(t *testing.T) {
 	for _, target := range []string{"go", "invalid"} {
-		for _, command := range [][]string{{"label", "list", "owner/repo"}, {"wiki", "article", "Go"}} {
+		for _, command := range [][]string{{"label", "list", "owner/repo"}, {"wiki", "article", "Go"}, {"wiki", "search", "help"}} {
 			t.Run(target+command[0], func(t *testing.T) {
 				tr := &koaHTTP{body: "[]"}
 				server := httptest.NewTestServer(t, tr)

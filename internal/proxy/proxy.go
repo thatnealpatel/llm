@@ -38,13 +38,13 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"patel.codes/yah/internal/ant"
-	"patel.codes/yah/internal/codex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/ratelimit"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/ant"
+	"patel.codes/llm/internal/codex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/ratelimit"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
+	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 
@@ -95,19 +95,14 @@ func Run(ctx context.Context) error {
 		quotas.Wait()
 	}()
 
-	if h.github != nil {
-		alerts := newAlertReporter(newGitHubAlertClient(h.client, h.github.pat), logger, alertQueueCapacity)
-		alerts.start()
-		h.codexAlerts = alerts
-		defer alerts.close()
-	}
-
 	supermarketAddress, err := yetwork.ResolveService(ctx, localClient, security.TagSupermarket, security.UntrustedPort)
 	if err != nil {
 		return fmt.Errorf("resolve supermarket generation ingestion: %w", err)
 	}
+	h.publishSource = supermarketAddress
 	h.journal = &inferenceJournal{
-		logger: logger,
+		traffic: new(inferenceTraffic),
+		logger:  logger,
 		publisher: &generationPublisher{
 			endpoint: generationEndpoint(supermarketAddress),
 			client:   h.client,
@@ -150,8 +145,13 @@ func (h *proxy) installRoutes(srv *yetwork.YetworkServer, configPath string) {
 		owner:      h,
 	}
 	srv.TrustedMux.Handle(CodexAuthPath, requireController(h.localClient, authHandler))
+	srv.TrustedMux.HandleFunc("GET /cc/{$}", h.serveDirectory)
+	srv.TrustedMux.HandleFunc("GET /cc/sessions", h.serveDirectory)
+	srv.TrustedMux.HandleFunc("GET /cc/hosts", h.serveLaunchHosts)
+	srv.TrustedMux.Handle("POST /cc/session", http.NewCrossOriginProtection().Handler(http.HandlerFunc(h.serveLaunch)))
 	srv.TrustedMux.Handle("GET /yetwork/peers", h.sessions)
 	srv.TrustedMux.Handle("GET /yetwork/sessions/{id}/chat", h.sessions)
+	srv.TrustedMux.HandleFunc("POST "+security.PathGerritPublish, h.servePublish)
 	srv.UntrustedMux.Handle("POST /yetwork/peers", h.sessions)
 	srv.UntrustedMux.Handle("/", h)
 	srv.GuardUntrusted(h.localClient)
@@ -180,7 +180,7 @@ func newProxyLogger(ctx context.Context, logPath string, statusClient yetwork.St
 	return logger, f, cleanup, nil
 }
 
-const maxConcurrentInference = 32
+const maxConcurrentInference = 128
 
 type proxy struct {
 	client    *http.Client
@@ -195,6 +195,8 @@ type proxy struct {
 	gh chan struct{}
 
 	github *githubConfig
+
+	publishSource string
 
 	module *moduleRelay
 
@@ -218,8 +220,6 @@ type proxy struct {
 	codexAccounts map[string]*codex.Auth
 	codexQuotas   map[string]CodexQuotaSnapshot
 	codexHosts    map[string]string
-	codexPacing   map[string]*codexPacingCoordinator
-	codexAlerts   *alertReporter
 
 	journal *inferenceJournal
 
@@ -311,7 +311,6 @@ func newProxyBase(logger *slog.Logger, secretsDir, registryPath string, localCli
 		openAlexKey:   openAlexKey,
 		openAlexPacer: ratelimit.New(time.Second),
 		telegramToken: telegramToken,
-		codexPacing:   make(map[string]*codexPacingCoordinator),
 		codexAccounts: make(map[string]*codex.Auth),
 	}
 
@@ -518,7 +517,10 @@ func (p *proxy) serveInference(w http.ResponseWriter, r *http.Request, identity 
 	}
 	obs := p.journal.begin(time.Now(), identity, session, backend, int(r.ContentLength))
 	sr := &statusRecorder{ResponseWriter: w}
-	defer func() { obs.emit(time.Now(), sr.code) }()
+	defer func() {
+		obs.clientCanceled = r.Context().Err() == context.Canceled
+		obs.emit(time.Now(), sr.code)
+	}()
 
 	meta := relayMeta{
 		peer:    identity,
@@ -871,131 +873,6 @@ func (p *proxy) serverOpenRouterModels(w http.ResponseWriter, r *http.Request) {
 	p.relayResponse(w, resp, relayMeta{}, nil)
 }
 
-const (
-	codexDemandWindow = 30 * time.Second
-	codexPaceInterval = time.Second / codexMaxQPS
-	codexMaxQPS       = 3.0
-)
-
-type codexPacingCoordinator struct {
-	mu      sync.Mutex
-	demand  *ratelimit.WindowCounter
-	limiter *ratelimit.Limiter
-	queue   []*codexPacingTicket
-	changed chan struct{}
-}
-
-type codexPacingTicket struct {
-	coordinator *codexPacingCoordinator
-	live        bool
-}
-
-type codexPacingOwnership struct {
-	ticket *codexPacingTicket
-	permit *ratelimit.Permit
-}
-
-// codexPacingTransport defines physical
-// dispatch at outer [http.RoundTripper]
-// entry.
-type codexPacingTransport struct {
-	next      http.RoundTripper
-	ownership *codexPacingOwnership
-}
-
-func newCodexPacingCoordinator(demand *ratelimit.WindowCounter, limiter *ratelimit.Limiter) *codexPacingCoordinator {
-	return &codexPacingCoordinator{
-		demand:  demand,
-		limiter: limiter,
-		changed: make(chan struct{}),
-	}
-}
-
-func (c *codexPacingCoordinator) offer() *codexPacingTicket {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	rate := c.demand.Record()
-	if rate <= codexMaxQPS && len(c.queue) == 0 && !c.limiter.Backlogged() {
-		return nil
-	}
-	ticket := &codexPacingTicket{coordinator: c, live: true}
-	c.queue = append(c.queue, ticket)
-	c.signalLocked()
-	return ticket
-}
-
-func (c *codexPacingCoordinator) signalLocked() {
-	close(c.changed)
-	c.changed = make(chan struct{})
-}
-
-func (t *codexPacingTicket) reserve(ctx context.Context, notify func(time.Duration)) (*ratelimit.Permit, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			t.retire()
-			return nil, err
-		}
-
-		c := t.coordinator
-		c.mu.Lock()
-		if t.live && c.queue[0] == t {
-			c.mu.Unlock()
-			permit, err := c.limiter.Reserve(ctx, notify)
-			if err != nil {
-				t.retire()
-			}
-			return permit, err
-		}
-		changed := c.changed
-		c.mu.Unlock()
-
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.retire()
-			return nil, ctx.Err()
-		}
-	}
-}
-
-func (t *codexPacingTicket) retire() {
-	if t == nil {
-		return
-	}
-	c := t.coordinator
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !t.live {
-		return
-	}
-	for i, queued := range c.queue {
-		if queued == t {
-			c.queue = append(c.queue[:i], c.queue[i+1:]...)
-			break
-		}
-	}
-	t.live = false
-	c.signalLocked()
-}
-
-func (o *codexPacingOwnership) complete() {
-	if o == nil {
-		return
-	}
-	o.permit.Complete()
-	o.ticket.retire()
-}
-
-func (t *codexPacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := req.Context().Err(); err != nil {
-		t.ownership.complete()
-		return nil, err
-	}
-	t.ownership.complete()
-	return t.next.RoundTrip(req)
-}
-
 // codexUpstream is the Codex Responses API endpoint.
 const (
 	codexUpstream           = "https://chatgpt.com/backend-api/codex/responses"
@@ -1047,7 +924,7 @@ func (p *proxy) serveInferenceCodex(w http.ResponseWriter, r *http.Request, meta
 			meta.obs.finalizeAttempt(pendingAuthAttempt, dispositionSuperseded, "")
 			pendingAuthAttempt = -1
 		}
-		resp, release, err := p.codexAttemptWithAuth(r.Context(), body, meta.obs, idx, auth, meta.peer, r.Header)
+		resp, release, err := p.codexAttemptWithAuth(r.Context(), body, meta.obs, idx, auth, r.Header)
 		if err != nil {
 			meta.obs.finalizeAttempt(idx, dispositionFinal, p.codexAttemptErrClass(r.Context(), err))
 			if r.Context().Err() != nil {
@@ -1233,80 +1110,19 @@ func (p *proxy) codexAuthForPeer(peer string) *codex.Auth {
 	return p.codexAccounts[codexAccountForPeer(peer, p.codexHosts)]
 }
 
-func (p *proxy) codexPacingForPeer(peer string) *codexPacingCoordinator {
-	p.codexMu.Lock()
-	defer p.codexMu.Unlock()
-	if coordinator, ok := p.codexPacing[peer]; ok {
-		return coordinator
-	}
-	coordinator := newCodexPacingCoordinator(
-		ratelimit.NewWindowCounter(codexDemandWindow),
-		ratelimit.New(codexPaceInterval),
-	)
-	p.codexPacing[peer] = coordinator
-	return coordinator
-}
-
-func (p *proxy) codexAttemptWithAuth(ctx context.Context, body []byte, obs *inferenceObs, idx int, auth *codex.Auth, peer string, client http.Header) (*http.Response, func(), error) {
+func (p *proxy) codexAttemptWithAuth(ctx context.Context, body []byte, obs *inferenceObs, idx int, auth *codex.Auth, client http.Header) (*http.Response, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 
-	ticket := p.codexPacingForPeer(peer).offer()
 	outReq, transport, err := p.prepareCodexRequestWithAuth(ctx, body, auth, client)
 	if err != nil {
-		ticket.retire()
+		return nil, nil, err
+	}
+	if err := p.admitCodexResponse(ctx); err != nil {
 		return nil, nil, err
 	}
 
-	var permit *ratelimit.Permit
-	if ticket != nil {
-		permit, err = ticket.reserve(ctx, p.notifyCodexPacing)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	return p.codexDispatchRequest(ctx, outReq, transport, ticket, permit, obs, idx)
-}
-
-func (p *proxy) notifyCodexPacing(delay time.Duration) {
-	if p.codexAlerts == nil {
-		return
-	}
-	p.codexAlerts.enqueue(alertEvent{
-		slug:    proxyCodexPacingSlug,
-		message: "Codex upstream pacing reservation",
-		delay:   delay,
-	})
-}
-
-func (p *proxy) codexDispatchRequest(ctx context.Context, outReq *http.Request, transport http.RoundTripper, ticket *codexPacingTicket, permit *ratelimit.Permit, obs *inferenceObs, idx int) (*http.Response, func(), error) {
-	var ownership *codexPacingOwnership
-	if permit != nil {
-		ownership = &codexPacingOwnership{ticket: ticket, permit: permit}
-	}
-	if err := ctx.Err(); err != nil {
-		ownership.complete()
-		return nil, nil, err
-	}
-	select {
-	case p.inference <- struct{}{}:
-	case <-ctx.Done():
-		ownership.complete()
-		return nil, nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		p.releaseInference()
-		ownership.complete()
-		return nil, nil, err
-	}
-
-	if ownership != nil {
-		transport = &codexPacingTransport{
-			next:      transport,
-			ownership: ownership,
-		}
-	}
 	dispatched := time.Now()
 	obs.stampDispatch(idx, dispatched)
 	queueMS := dispatched.Sub(obs.attemptStarts[idx]).Milliseconds()
@@ -1321,6 +1137,19 @@ func (p *proxy) codexDispatchRequest(ctx context.Context, outReq *http.Request, 
 	p.logger.Debug("codex attempt headers",
 		"attempt", idx+1, "headers_ms", headers.Sub(dispatched).Milliseconds(), "status", resp.StatusCode)
 	return resp, p.releaseInference, nil
+}
+
+func (p *proxy) admitCodexResponse(ctx context.Context) error {
+	select {
+	case p.inference <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		p.releaseInference()
+		return err
+	}
+	return nil
 }
 
 func (p *proxy) releaseInference() {

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/ratelimit"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/ratelimit"
+	"patel.codes/llm/internal/security"
 )
 
 func testArtifactSession(t *testing.T, base string) string {

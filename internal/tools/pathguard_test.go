@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 func TestCheckPathGuardBlocksSessions(t *testing.T) {

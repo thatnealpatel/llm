@@ -6,8 +6,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/store"
 )
 
 //go:embed templates/compaction_audit_system_prompt.md

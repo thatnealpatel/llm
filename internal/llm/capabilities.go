@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 // allEfforts is the full seven-level
@@ -288,27 +288,21 @@ var (
 		"claude-opus-5-5":   antReasoningCaps,
 		"claude-fable-5-1":  antReasoningCaps,
 	}
+	codexReasoningCaps = Caps{
+		Supported: []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
+		Mandatory: true,
+	}
+	codexOptionalReasoningCaps = Caps{
+		Supported: []Effort{EffortNone, EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
+	}
 	codexCaps = map[string]Caps{
-		"gpt-6.1-sol": {
-			Supported: []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
-			Mandatory: true,
-		},
-		"gpt-6.2-sol": {
-			Supported: []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
-			Mandatory: true,
-		},
-		"gpt-6.2-astra": {
-			Supported: []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
-			Mandatory: true,
-		},
-		"gpt-5.6-luna": {
-			Supported: []Effort{EffortNone, EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
-		},
-		// https://developers.openai.com/api/docs/models/gpt-6-astra
-		"gpt-6-astra": {
-			Supported: []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
-			Mandatory: true,
-		},
+		"gpt-6.1-sol":   codexReasoningCaps,
+		"gpt-6.2-sol":   codexReasoningCaps,
+		"gpt-6-astra":   codexReasoningCaps,
+		"gpt-6.2-astra": codexReasoningCaps,
+		"gpt-6.3-astra": codexReasoningCaps,
+		"gpt-6.1-terra": codexOptionalReasoningCaps,
+		"gpt-5.6-luna":  codexOptionalReasoningCaps,
 	}
 
 	opencodeReasoningCaps = Caps{

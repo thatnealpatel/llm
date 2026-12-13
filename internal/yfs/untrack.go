@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/store"
 )
 
 func (r *Replica) reconcileMappings(p policy, policies chan policy) error {

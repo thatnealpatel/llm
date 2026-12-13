@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 func TestReportingDisabled(t *testing.T) {

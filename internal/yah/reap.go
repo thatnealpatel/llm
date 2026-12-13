@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/store"
 )
 
 var errWorkspacePath = errors.New("invalid managed workspace path")

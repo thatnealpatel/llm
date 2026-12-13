@@ -11,15 +11,15 @@ import (
 	"os/exec"
 	"strings"
 
-	"patel.codes/yah/internal/gerrit"
-	"patel.codes/yah/internal/koa"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfs"
+	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/koa"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfs"
 	"tailscale.com/client/local"
 )
 
-var errFSArguments = errors.New("usage: yah fs init | workspace | propose | checkout <num> | track <name> | untrack <path>")
+var errFSArguments = errors.New("usage: yah fs init | log [jj log args...] | workspace | propose | checkout <num> | track <name> | untrack <path>")
 
 // FS executes the fs subcommand. Init only records
 // enrollment of absent or empty published roots;

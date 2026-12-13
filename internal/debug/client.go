@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
+	"patel.codes/llm/internal/yetwork"
 )
 
 const reportingRequestTimeout = 30 * time.Second

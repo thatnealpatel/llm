@@ -22,8 +22,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/supermarket"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/supermarket"
 )
 
 func Follow(ctx context.Context, addr string, w io.Writer) error {

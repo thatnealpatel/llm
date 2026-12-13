@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 func encodeMessages(t *testing.T, msgs []llm.Message, model, conversation string) []jsontext.Value {

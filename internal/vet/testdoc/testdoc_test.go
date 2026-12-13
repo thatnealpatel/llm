@@ -37,7 +37,7 @@ import "testing"
 // TestExternal documents an external test.
 func TestExternal(t *testing.T) {} // want "omit doc comments on test and benchmark functions"
 `,
-		"patel.codes/yah/internal/vet/fixture/docs_test.go": `package fixture
+		"patel.codes/llm/internal/vet/fixture/docs_test.go": `package fixture
 import "testing"
 // TestSelf documents a fixture.
 func TestSelf(t *testing.T) {}
@@ -47,5 +47,5 @@ func TestSelf(t *testing.T) {}
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/yah/internal/vet/fixture")
+	analysistest.Run(t, dir, Analyzer, "fixture", "patel.codes/llm/internal/vet/fixture")
 }

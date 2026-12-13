@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/llm"
 )
 
 type taskDeltaRequest struct {
@@ -39,6 +39,6 @@ func (a *Agent) adviseCapacity() {
 	}
 	a.capacityAdvised = true
 	a.appendBus(BusMessage{Role: llm.RoleSystem, Content: llm.YahHarness(fmt.Sprintf(
-		"Capacity advisory: %d subagent slots occupied and %d live background tool_task entries across the agent tree at trigger time. Inspect agents and tasks with tool_task and use tool_ytop to inspect host utilization. Steer agents or order work if needed. If this looks normal and nothing is negatively affected, do nothing and state why.",
+		"Capacity advisory: %d subagent slots occupied and %d live background commands across the agent tree at trigger time. Inspect agents and tasks with tool_task and check host utilization if available. Steer agents or order work if needed. If this looks normal and nothing is negatively affected, do nothing and state why.",
 		a.activeSubagents, a.liveTreeTasks))})
 }

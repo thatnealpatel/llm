@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/pelletier/go-toml/v2"
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var ErrConfiguration = errors.New("invalid yahd configuration")

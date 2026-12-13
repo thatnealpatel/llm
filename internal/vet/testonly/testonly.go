@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"patel.codes/yah/internal/vet"
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet"
+	"patel.codes/llm/internal/vet/module"
 )
 
 // Run joins declarations and direct references
@@ -31,7 +31,7 @@ func Run(idx *module.Index) []module.Finding {
 				used[p.Fset.Position(obj.Pos())] = true
 			}
 		}
-		if vet.IsSelfPath(p.PkgPath) || p.PkgPath == "patel.codes/yah/cmd/yet" {
+		if vet.IsSelfPath(p.PkgPath) || p.PkgPath == "patel.codes/llm/cmd/yet" {
 			continue
 		}
 		for id, obj := range p.TypesInfo.Defs {

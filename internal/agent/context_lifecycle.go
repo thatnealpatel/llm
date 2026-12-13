@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 )
 
 type ContextPersister interface {
@@ -66,10 +66,9 @@ type compactRequest struct {
 }
 
 type compactionMeasurement struct {
-	endSeq    uint64
-	suffixLen int
-	config    uint64
-	input     int
+	endSeq uint64
+	config uint64
+	input  int
 }
 
 type compactResponse struct {
@@ -233,12 +232,21 @@ func compactionEligible(ctx context.Context, admission compactionAdmission) (boo
 	if admission.threshold == nil {
 		return false, nil
 	}
-	if _, err := ordinaryInputCeiling(&admission.invocation.model); err != nil {
+	input := admission.invocation
+	projection := admission.view.projection
+	if _, err := ordinaryInputCeiling(&input.model); err != nil {
 		return false, err
 	}
-	ordinary, err := compactionInputTokens(admission)
-	if err != nil {
-		return false, err
+	measured := admission.request.measurement
+	ordinary := measured.input
+	if admission.request.Kind == ContextAttemptModelSwap {
+		var err error
+		ordinary, err = estimateRequest(input, compactionRequestFor(input, projection))
+		if err != nil {
+			return false, err
+		}
+	} else if ordinary <= 0 || measured.config != input.contextConfig || measured.endSeq != projection.EndSeq {
+		return false, nil
 	}
 	if ordinary >= *admission.threshold {
 		return true, nil
@@ -246,26 +254,6 @@ func compactionEligible(ctx context.Context, admission compactionAdmission) (boo
 	slog.DebugContext(ctx, "agent: compaction below token threshold",
 		"kind", admission.request.Kind, "setting", *admission.threshold, "ordinary_tokens", ordinary)
 	return false, nil
-}
-
-func compactionInputTokens(admission compactionAdmission) (int, error) {
-	input := admission.invocation
-	projection := admission.view.projection
-	measured := admission.request.measurement
-	// The journal suffix is append-only until a compaction changes EndSeq.
-	if measured.input > 0 && measured.config == input.contextConfig && measured.endSeq == projection.EndSeq &&
-		measured.suffixLen <= len(projection.Suffix) {
-		total := measured.input
-		for _, record := range projection.Suffix[measured.suffixLen:] {
-			tokens, err := messageEstimate(input, conversationMessage(record.Message))
-			if err != nil {
-				return 0, err
-			}
-			total += tokens
-		}
-		return total, nil
-	}
-	return estimateRequest(input, compactionRequestFor(input, projection))
 }
 
 func compactionRequestFor(input turnInput, projection store.ContextProjection) *llm.Request {

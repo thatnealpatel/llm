@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"time"
 
-	"patel.codes/yah/internal/yetwork"
-	"patel.codes/yah/internal/yfspath"
+	"patel.codes/llm/internal/yetwork"
+	"patel.codes/llm/internal/yfspath"
 )
 
 const maxFileBytes int64 = 8 << 30

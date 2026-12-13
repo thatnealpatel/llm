@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"patel.codes/yah/internal/claude"
-	"patel.codes/yah/internal/llm"
+	"patel.codes/llm/internal/claude"
+	"patel.codes/llm/internal/llm"
 )
 
 var (

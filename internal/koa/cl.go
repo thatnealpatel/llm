@@ -22,7 +22,7 @@ import (
 
 func (k *koa) clPatch(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return errors.New("usage: koa gerrit patch <change> [<patchset>]")
+		return errUsage
 	}
 	patchset := "current"
 	if len(args) == 2 {
@@ -43,7 +43,7 @@ func (k *koa) clPatch(ctx context.Context, args []string) error {
 
 func (k *koa) clView(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: koa gerrit view <change>")
+		return errUsage
 	}
 	detail, err := k.changeDetail(ctx, args[0])
 	if err != nil {
@@ -173,7 +173,7 @@ type batchEntry struct {
 
 func (k *koa) clComment(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: koa gerrit comment <change> [<loc>] [-resolved] <message>")
+		return errUsage
 	}
 	change := args[0]
 	fs := flag.NewFlagSet("gerrit comment", flag.ContinueOnError)
@@ -212,7 +212,7 @@ func (k *koa) clComment(ctx context.Context, args []string) error {
 			Message: positional[1],
 		}}
 	default:
-		return errors.New("usage: koa gerrit comment <change> [<loc>] [-resolved] <message>")
+		return errUsage
 	}
 
 	detail, err := k.changeDetail(ctx, change)
@@ -363,7 +363,7 @@ func (k *koa) searchCLs(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 || *limit < 1 {
-		return errors.New("usage: koa search cls [-n <limit>] <query>")
+		return errUsage
 	}
 	list, err := k.queryChanges(ctx, strings.Join(fs.Args(), " "), *limit)
 	if err != nil {
@@ -418,10 +418,13 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func (k *koa) clAbandon(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
-		return errors.New("usage: koa gerrit abandon <change> [<message>]")
+		return errUsage
 	}
 	body := map[string]string{}
 	if len(args) == 2 {
+		if helpFlag(args[1]) {
+			return flag.ErrHelp
+		}
 		body["message"] = args[1]
 	}
 	_, err := k.gerrit(ctx, http.MethodPost, []string{"changes", args[0], "abandon"}, nil, body)
@@ -430,7 +433,7 @@ func (k *koa) clAbandon(ctx context.Context, args []string) error {
 
 func (k *koa) clSubmit(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: koa gerrit submit <change>")
+		return errUsage
 	}
 	data, err := k.gerrit(ctx, http.MethodPost, []string{"changes", args[0], "submit"}, nil, struct{}{})
 	if err != nil {

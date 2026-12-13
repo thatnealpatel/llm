@@ -14,8 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"patel.codes/yah/internal/debug"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/store"
 )
 
 func TestSweepCorpora(t *testing.T) {

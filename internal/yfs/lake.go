@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"patel.codes/yah/internal/store"
+	"patel.codes/llm/internal/store"
 )
 
 // PrepareWorkspaceLake seeds an absent workspace .lake from the

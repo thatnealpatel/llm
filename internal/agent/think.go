@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -13,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"patel.codes/yah/internal/ant"
-	"patel.codes/yah/internal/cortex"
-	"patel.codes/yah/internal/llm"
-	"patel.codes/yah/internal/security"
-	"patel.codes/yah/internal/store"
-	"patel.codes/yah/internal/tools"
+	"patel.codes/llm/internal/ant"
+	"patel.codes/llm/internal/cortex"
+	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
+	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 const (
@@ -31,7 +30,6 @@ const (
 )
 
 var (
-	errThinkProfile    = errors.New("think profile must be empty, maths, or code")
 	errThinkPrompt     = errors.New("think requires non-empty prompts")
 	errThinkEffort     = errors.New("think effort is unsupported by model")
 	errThinkModel      = errors.New("think model is unavailable")
@@ -41,16 +39,7 @@ var (
 	errThinkInputLimit = errors.New("think input exceeds 100K estimated tokens")
 )
 
-var (
-	//go:embed templates/think_maths_system_prompt.md
-	thinkMathsSystemPrompt string
-
-	//go:embed templates/think_code_system_prompt.md
-	thinkCodeSystemPrompt string
-)
-
 type thinkInput struct {
-	Profile      string `json:"profile"`
 	SystemPrompt string `json:"system_prompt"`
 	Message      string `json:"message"`
 }
@@ -78,18 +67,12 @@ type thinkCompletion struct {
 type thinkComparison struct {
 	ComparisonID string             `json:"comparison_id"`
 	Input        thinkInput         `json:"input"`
-	SystemPrompt string             `json:"system_prompt"`
 	ViewOrder    [2]string          `json:"view_order"`
 	Candidates   [2]thinkCompletion `json:"candidates"`
 }
 
 var thinkSchema = tools.Parameters{
 	Properties: map[string]tools.Property{
-		"profile": {
-			Type:        "string",
-			Enum:        []string{"", "maths", "code"},
-			Description: "Required preset selection: use '' for no prefix, or 'maths' or 'code' if applicable.",
-		},
 		"system_prompt": {
 			Type:        "string",
 			Description: "State how to approach the task, what standard of evidence to apply, and what form the answer should take.",
@@ -99,7 +82,7 @@ var thinkSchema = tools.Parameters{
 			Description: "Give the complete problem, relevant evidence, claims to evaluate, and one question to answer.",
 		},
 	},
-	Required: []string{"profile", "system_prompt", "message"},
+	Required: []string{"system_prompt", "message"},
 }
 
 type thinkTool struct {
@@ -137,11 +120,7 @@ func (thinkFormatter) Summary(input jsontext.Value, _ string) string {
 	if err := json.Unmarshal(input, &in); err != nil {
 		return ""
 	}
-	summary := fmt.Sprintf("sys: %d tokens · msg: %d tokens", cortex.EstimateTokens(in.SystemPrompt), cortex.EstimateTokens(in.Message))
-	if in.Profile != "" {
-		return in.Profile + " · " + summary
-	}
-	return summary
+	return fmt.Sprintf("sys: %d tokens · msg: %d tokens", cortex.EstimateTokens(in.SystemPrompt), cortex.EstimateTokens(in.Message))
 }
 
 func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
@@ -153,22 +132,7 @@ func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
 		return tools.Result{Error: errThinkPrompt}
 	}
 
-	systemPrompt := in.SystemPrompt
-	var prefix string
-	switch in.Profile {
-	case "":
-	case "maths":
-		prefix = thinkMathsSystemPrompt
-	case "code":
-		prefix = thinkCodeSystemPrompt
-	default:
-		return tools.Result{Error: errThinkProfile}
-	}
-	if prefix != "" {
-		systemPrompt = strings.TrimSpace(prefix) + "\n\n" + systemPrompt
-	}
-
-	if cortex.EstimateTokens(systemPrompt)+cortex.EstimateTokens(in.Message) > 100_000 {
+	if cortex.EstimateTokens(in.SystemPrompt)+cortex.EstimateTokens(in.Message) > 100_000 {
 		return tools.Result{Error: errThinkInputLimit}
 	}
 	completions := [2]thinkCompletion{
@@ -184,8 +148,8 @@ func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
 		},
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { completions[0].Response, completions[0].Error = t.completeAstra(ctx, in, systemPrompt) })
-	wg.Go(func() { completions[1].Response, completions[1].Error = t.completeAnt(ctx, in, systemPrompt) })
+	wg.Go(func() { completions[0].Response, completions[0].Error = t.completeAstra(ctx, in) })
+	wg.Go(func() { completions[1].Response, completions[1].Error = t.completeAnt(ctx, in) })
 	wg.Wait()
 	view := [2]int{0, 1}
 	if rand.IntN(2) == 1 {
@@ -212,7 +176,6 @@ func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
 		data, err := json.Marshal(thinkComparison{
 			ComparisonID: out.ComparisonID,
 			Input:        in,
-			SystemPrompt: systemPrompt,
 			ViewOrder:    viewOrder,
 			Candidates:   completions,
 		})
@@ -242,7 +205,7 @@ func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
 	return result
 }
 
-func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput, systemPrompt string) (*llm.Response, error) {
+func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput) (*llm.Response, error) {
 	model, err := t.models.Lookup(thinkModel)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errThinkModel, err)
@@ -269,7 +232,7 @@ func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput, systemProm
 		},
 		Effort:         thinkEffort,
 		ThinkingBudget: budget,
-		SystemPrompt:   systemPrompt,
+		SystemPrompt:   in.SystemPrompt,
 	}
 	oneshot, err := New(ctx, &Params{
 		Inference:        &inference,
@@ -299,7 +262,7 @@ func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput, systemProm
 	}
 	input := <-invocation.response
 	return oneshot.completeInvocation(ctx, input, &llm.Request{
-		SystemPrompt:    systemPrompt,
+		SystemPrompt:    in.SystemPrompt,
 		Messages:        []llm.Message{{Role: llm.RoleUser, Text: in.Message}},
 		MaxTokens:       input.model.MaxOutputTokens,
 		ReasoningEffort: input.effort,
@@ -307,7 +270,7 @@ func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput, systemProm
 	}, nil)
 }
 
-func (t *thinkTool) completeAnt(ctx context.Context, in thinkInput, systemPrompt string) (*llm.Response, error) {
+func (t *thinkTool) completeAnt(ctx context.Context, in thinkInput) (*llm.Response, error) {
 	client, err := ant.New(ant.Config{
 		Model:      thinkAntModel,
 		BaseURL:    t.proxyURL,
@@ -320,7 +283,7 @@ func (t *thinkTool) completeAnt(ctx context.Context, in thinkInput, systemPrompt
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	response, err := client.Complete(ctx, &llm.Request{
-		SystemPrompt:    systemPrompt,
+		SystemPrompt:    in.SystemPrompt,
 		Messages:        []llm.Message{{Role: llm.RoleUser, Text: in.Message}},
 		MaxTokens:       thinkMaxOutput,
 		ReasoningEffort: llm.EffortLow,

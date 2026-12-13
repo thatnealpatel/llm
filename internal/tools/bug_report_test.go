@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"patel.codes/yah/internal/debug"
+	"patel.codes/llm/internal/debug"
 )
 
 func bugReportContext(t *testing.T, sessionID string, deposit DepositFunc) context.Context {

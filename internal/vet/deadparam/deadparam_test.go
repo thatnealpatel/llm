@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/yah/internal/vet/module"
+	"patel.codes/llm/internal/vet/module"
 )
 
 func parameterPackage(t *testing.T, sources ...string) *packages.Package {

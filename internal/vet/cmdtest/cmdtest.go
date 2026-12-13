@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"patel.codes/yah/internal/vet"
+	"patel.codes/llm/internal/vet"
 )
 
 // Analyzer flags test files in this project's cmd tree.
@@ -21,8 +21,8 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	path := pass.Pkg.Path()
 	for _, file := range pass.Files {
-		inCmd := path == "patel.codes/yah/cmd" || strings.HasPrefix(path, "patel.codes/yah/cmd/")
-		if !inCmd && path == "patel.codes/yah/cmd_test" {
+		inCmd := path == "patel.codes/llm/cmd" || strings.HasPrefix(path, "patel.codes/llm/cmd/")
+		if !inCmd && path == "patel.codes/llm/cmd_test" {
 			inCmd = filepath.Base(filepath.Dir(pass.Fset.File(file.Pos()).Name())) == "cmd"
 		}
 		if inCmd && vet.IsTestFile(pass.Fset, file.Pos()) {

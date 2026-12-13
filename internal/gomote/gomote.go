@@ -25,7 +25,7 @@ import (
 	"text/template"
 	"time"
 
-	"patel.codes/yah/internal/security"
+	"patel.codes/llm/internal/security"
 )
 
 var (
