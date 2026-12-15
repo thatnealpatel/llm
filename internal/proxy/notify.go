@@ -27,30 +27,71 @@ func (p *proxy) serveNotify(w http.ResponseWriter, r *http.Request, peer, fqdn s
 	}
 	markdown := request.Text
 	if request.Session != "" {
-		entry, ok := p.sessions.registry.lookup(request.Session)
-		if !ok {
+		link, status := p.sessionLink(peer, fqdn, request.Session)
+		switch status {
+		case http.StatusNotFound:
 			http.NotFound(w, r)
 			return
-		}
-		if peer != entry.Machine {
-			http.Error(w, "session belongs to another peer", http.StatusForbidden)
+		case http.StatusForbidden:
+			http.Error(w, "session belongs to another peer", status)
+			return
+		case http.StatusServiceUnavailable:
+			http.Error(w, "peer DNS name unavailable", status)
 			return
 		}
-		if !strings.Contains(fqdn, ".") {
-			http.Error(w, "peer DNS name unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		port := strconv.Itoa(entry.Port)
-		label := "http://" + net.JoinHostPort(entry.Machine, port) + "/yah/chat"
-		link := "http://" + net.JoinHostPort(fqdn, port) + "/yah/chat"
-		markdown += "\n\n[" + label + "](" + link + ")"
+		markdown += "\n\n" + link
 	}
 	if p.telegramToken == "" || p.telegramChatID == 0 {
 		http.Error(w, "notifications unavailable", http.StatusServiceUnavailable)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	if !p.sendTelegram(r.Context(), markdown) {
+		http.Error(w, "notification delivery failed", http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (p *proxy) sessionLink(peer, fqdn, session string) (string, int) {
+	entry, ok := p.sessions.registry.lookup(session)
+	if !ok {
+		return "", http.StatusNotFound
+	}
+	if peer != entry.Machine {
+		return "", http.StatusForbidden
+	}
+	if !strings.Contains(fqdn, ".") {
+		return "", http.StatusServiceUnavailable
+	}
+	port := strconv.Itoa(entry.Port)
+	label := "http://" + net.JoinHostPort(entry.Machine, port) + "/yah/chat"
+	link := "http://" + net.JoinHostPort(fqdn, port) + "/yah/chat"
+	return "[" + label + "](" + link + ")", http.StatusOK
+}
+
+func (p *proxy) notifyCodexBlock(meta relayMeta, reason string) {
+	if p.telegramToken == "" || p.telegramChatID == 0 {
+		return
+	}
+	link, status := p.sessionLink(meta.peer, meta.fqdn, meta.session)
+	if status != http.StatusOK {
+		return
+	}
+	// The client can disconnect
+	// immediately after receiving the
+	// error.
+	go func() {
+		if !p.sendTelegram(context.Background(), "Codex: "+reason+"\n"+link) {
+			p.logger.Warn("Codex block notification failed", "session", meta.session)
+		}
+	}()
+}
+
+// Never return Telegram errors or response bodies: They may contain
+// the bot token.
+func (p *proxy) sendTelegram(ctx context.Context, markdown string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	payload, err := json.Marshal(map[string]any{
@@ -60,16 +101,14 @@ func (p *proxy) serveNotify(w http.ResponseWriter, r *http.Request, peer, fqdn s
 		},
 	})
 	if err != nil {
-		http.Error(w, "notification delivery failed", http.StatusBadGateway)
-		return
+		return false
 	}
 	target := "https://api.telegram.org/bot" + url.PathEscape(p.telegramToken) + "/sendRichMessage"
 	// Use a one-shot body so the transport can't replay a send with an unknown
 	// outcome.
 	req, err := yetwork.NewRequest(ctx, http.MethodPost, target, io.NopCloser(bytes.NewReader(payload)))
 	if err != nil {
-		http.Error(w, "notification delivery failed", http.StatusBadGateway)
-		return
+		return false
 	}
 	req.ContentLength = int64(len(payload))
 	req.Header.Set("Content-Type", "application/json")
@@ -80,11 +119,9 @@ func (p *proxy) serveNotify(w http.ResponseWriter, r *http.Request, peer, fqdn s
 				OK bool `json:"ok"`
 			}
 			if json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 64<<10), &result) == nil && result.OK {
-				w.WriteHeader(http.StatusNoContent)
-				return
+				return true
 			}
 		}
 	}
-	// The upstream response or error may contain the bot token.
-	http.Error(w, "notification delivery failed", http.StatusBadGateway)
+	return false
 }

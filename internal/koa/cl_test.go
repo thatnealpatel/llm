@@ -388,12 +388,12 @@ func TestRenderChangeUsesOnlySuppliedUnresolvedCount(t *testing.T) {
 	comments := map[string][]commentInfo{
 		"file.go": {{ID: "comment", Unresolved: true}},
 	}
-	if got := renderChange(&base, comments); strings.Contains(got, "unresolved-threads") {
+	if got := renderChange(&base, nil, comments); strings.Contains(got, "unresolved-threads") {
 		t.Errorf("render without supplied count contains unresolved count:\n%s", got)
 	}
 	zero := 0
 	base.UnresolvedCommentCount = &zero
-	if got := renderChange(&base, comments); !strings.Contains(got, "unresolved-threads 0\n") {
+	if got := renderChange(&base, nil, comments); !strings.Contains(got, "unresolved-threads 0\n") {
 		t.Errorf("render with supplied zero omits zero count:\n%s", got)
 	}
 }
@@ -467,7 +467,11 @@ func TestCLAbandon(t *testing.T) {
 				t.Errorf("body = %v, %v; want %v", got, err, want)
 			}
 		}))
-		err := Run(t.Context(), &Env{Tailscale: &koaStatus{}, Client: server.Client(), Stderr: io.Discard}, args)
+		err := Run(t.Context(), &Env{
+			Tailscale: &koaStatus{},
+			Client:    server.Client(),
+			Stderr:    io.Discard,
+		}, args)
 		if message == "--help" {
 			if err != flag.ErrHelp || calls != 0 {
 				t.Fatalf("--help: error = %v, requests = %d; want flag.ErrHelp and no requests", err, calls)

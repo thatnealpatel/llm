@@ -38,46 +38,20 @@ func TestParseMemory(t *testing.T) {
 		t.Fatalf("parse memory: %v", err)
 	}
 	usage := calculate(cpuStats{}, cpuStats{}, memory)
-	if got, want := usage.MemUsedGB, 7.8125; got != want {
-		t.Errorf("memory used GiB = %v, want %v", got, want)
+	if usage.MemTotalBytes != 16384000*1024 || usage.MemAvailableBytes != 8192000*1024 {
+		t.Errorf("memory = %+v, want total and available bytes", usage)
 	}
 }
 
 func TestCalculate(t *testing.T) {
-	tests := []struct {
-		name    string
-		before  cpuStats
-		after   cpuStats
-		wantCPU float64
-	}{
-		{
-			name:    "Utilization",
-			before:  cpuStats{total: 100, busy: 60},
-			after:   cpuStats{total: 140, busy: 70},
-			wantCPU: 25,
-		},
-		{
-			name:   "BusyCounterDecrease",
-			before: cpuStats{total: 100, busy: 60},
-			after:  cpuStats{total: 140, busy: 50},
-		},
-		{
-			name:   "TotalCounterDecrease",
-			before: cpuStats{total: 100, busy: 60},
-			after:  cpuStats{total: 90, busy: 70},
-		},
-		{
-			name:   "ZeroDelta",
-			before: cpuStats{total: 100, busy: 60},
-			after:  cpuStats{total: 100, busy: 60},
-		},
+	before := cpuStats{total: 100, busy: 60}
+	after := cpuStats{total: 140, busy: 70}
+	usage := calculate(before, after, memoryStats{})
+	if usage.CPUBusyTicks != 10 || usage.CPUTotalTicks != 40 {
+		t.Errorf("CPU sample = %+v, want 10 busy ticks out of 40", usage)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			usage := calculate(tt.before, tt.after, memoryStats{})
-			if got := usage.CPUUtil; got != tt.wantCPU {
-				t.Errorf("CPU utilization = %v, want %v", got, tt.wantCPU)
-			}
-		})
+	reset := calculate(after, before, memoryStats{})
+	if reset.CPUBusyTicks != 0 || reset.CPUTotalTicks != 0 {
+		t.Errorf("counter reset = %+v, want zero ticks", reset)
 	}
 }

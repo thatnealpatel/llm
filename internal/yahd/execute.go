@@ -176,7 +176,7 @@ func (e *Executor) Installed() map[string]Binary {
 func (e *Executor) waitHealthy(ctx context.Context, service, version string) error {
 	healthCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	path := "/info"
+	path := "/status"
 	if service == "mirror" {
 		path = "/patel.codes/llm/@v/list"
 	}
@@ -206,7 +206,7 @@ func (e *Executor) waitHealthy(ctx context.Context, service, version string) err
 				case resp.StatusCode != http.StatusOK:
 					lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 				case decodeErr != nil:
-					lastErr = fmt.Errorf("decode info: %w", decodeErr)
+					lastErr = fmt.Errorf("decode status: %w", decodeErr)
 				case info.Version != version:
 					lastErr = fmt.Errorf("version %q, want %q", info.Version, version)
 				default:

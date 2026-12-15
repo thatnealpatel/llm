@@ -1,14 +1,14 @@
 // Package gomote provisions rootless mote runners.
 //
 // The proxy needs a logged-in gomote CLI with noninteractive SSH
-// and a pinned host key. Store the tag:mote enrollment key in
-// mote_auth_key in SecretsDir.
+// and a pinned host key.
 //
 // The proxy builds unmodified rsc.io/cmd/mote@v0.1.2 on demand with
 // a Go 1.27 or newer toolchain and access to module dependencies.
 //
-// koa gomote create assumes the sandbox has completed its one-time
-// mote login tail://CLIENT.
+// For koa gomote create, store a Tailscale OAuth client ID and secret
+// in mote_oauth_client_id and mote_oauth_client_secret in SecretsDir.
+// Grant only auth_keys for tag:mote.
 package gomote
 
 import (
@@ -17,15 +17,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/template"
 	"time"
 
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 	"patel.codes/llm/internal/security"
+	"tailscale.com/client/tailscale/v2"
 )
 
 var (
@@ -33,6 +38,54 @@ var (
 	bootstrapSource   string
 	bootstrapTemplate = template.Must(template.New("bootstrap.sh").Parse(bootstrapSource))
 )
+
+func moteOAuth(secretsDir string) (*clientcredentials.Config, error) {
+	if !filepath.IsAbs(secretsDir) {
+		return nil, security.ErrInvalidSecret
+	}
+	id, err := security.ReadSecret(filepath.Join(secretsDir, "mote_oauth_client_id"))
+	if err != nil {
+		return nil, err
+	}
+	secret, err := security.ReadSecret(filepath.Join(secretsDir, "mote_oauth_client_secret"))
+	if err != nil {
+		return nil, err
+	}
+	// tailscale.OAuth would ignore our
+	// client and deadline for the token
+	// exchange.
+	return &clientcredentials.Config{
+		ClientID:     id,
+		ClientSecret: secret,
+		TokenURL:     "https://api.tailscale.com/api/v2/oauth/token",
+		Scopes:       []string{"auth_keys"},
+		AuthStyle:    oauth2.AuthStyleInParams,
+	}, nil
+}
+
+func mintKey(ctx context.Context, client *http.Client, config *clientcredentials.Config) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ts := tailscale.Client{HTTP: config.Client(context.WithValue(ctx, oauth2.HTTPClient, client))}
+	const ttl = 5 * time.Minute
+	req := tailscale.CreateKeyRequest{ExpirySeconds: int64(ttl / time.Second)}
+	req.Capabilities.Devices.Create.Tags = []string{security.TagMote}
+	req.Capabilities.Devices.Create.Preauthorized = true
+	req.Capabilities.Devices.Create.Ephemeral = true
+	key, err := ts.Keys().CreateAuthKey(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	grant := key.Capabilities.Devices.Create
+	lifetime := key.Expires.Sub(key.Created)
+	if key.Key == "" || key.KeyType != "auth" || key.Invalid ||
+		grant.Reusable || !grant.Ephemeral || !grant.Preauthorized ||
+		!slices.Equal(grant.Tags, req.Capabilities.Devices.Create.Tags) ||
+		!key.Expires.After(time.Now()) || lifetime <= 0 || lifetime > ttl {
+		return "", security.ErrInvalidSecret
+	}
+	return key.Key, nil
+}
 
 func Builders(ctx context.Context) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "gomote", "create", "-list")
@@ -45,11 +98,11 @@ func Builders(ctx context.Context) ([]string, error) {
 }
 
 // Provision reports whether the upstream create command started, even on error.
-func Provision(ctx context.Context, secretsDir, builder, hostname string) (started bool, err error) {
-	if !security.ValidGomoteName(builder) || !filepath.IsAbs(secretsDir) {
+func Provision(ctx context.Context, client *http.Client, secretsDir, builder, hostname string) (started bool, err error) {
+	if !security.ValidGomoteName(builder) {
 		return false, errors.New("invalid gomote provision request")
 	}
-	key, err := security.ReadSecret(filepath.Join(secretsDir, "mote_auth_key"))
+	config, err := moteOAuth(secretsDir)
 	if err != nil {
 		return false, err
 	}
@@ -68,19 +121,30 @@ func Provision(ctx context.Context, secretsDir, builder, hostname string) (start
 	cliEnv := append(os.Environ(), "GOMOTE_GROUP=")
 	instance, started, err := create(ctx, cliEnv, builder)
 	if err != nil {
-		return started, err
+		return started, fmt.Errorf("gomote create: %w", err)
 	}
 	put := exec.CommandContext(ctx, "gomote", "put", "-mode=0700", instance, filepath.Join(dir, "mote"), "mote")
 	put.Env = cliEnv
 	if err := put.Run(); err != nil {
-		return true, err
+		return true, fmt.Errorf("gomote put: %w", err)
 	}
 	var script strings.Builder
 	if err := bootstrapTemplate.Execute(&script, hostname); err != nil {
 		return true, err
 	}
+	// Start the five-minute window only after
+	// the builder is ready.
+	key, err := mintKey(ctx, client, config)
+	if err != nil {
+		// OAuth errors can include response bodies. Keep them
+		// out of proxy logs.
+		return true, fmt.Errorf("mint mote key: %T", err)
+	}
 	input := strings.NewReader(key + "\n")
-	return true, bootstrap(ctx, cliEnv, instance, script.String(), input)
+	if err := bootstrap(ctx, cliEnv, instance, script.String(), input); err != nil {
+		return true, fmt.Errorf("gomote ssh: %w", err)
+	}
+	return true, nil
 }
 
 func builderPlatform(builder string) (goos, goarch string, ok bool) {
@@ -111,8 +175,8 @@ require rsc.io/cmd/mote v0.1.2
 	cmd := exec.CommandContext(ctx, "go", "build", "-mod=mod", "-o", "mote", "rsc.io/cmd/mote")
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("build mote: %w\n%s", err, out)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("build mote: %w", err)
 	}
 	return nil
 }

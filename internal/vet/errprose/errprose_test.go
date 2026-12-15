@@ -7,7 +7,7 @@ import (
 	"patel.codes/llm/internal/vet/errprose"
 )
 
-const containsSrc = `package consumer
+const testSrc = `package consumer
 
 import (
 	"errors"
@@ -15,130 +15,85 @@ import (
 	"testing"
 )
 
-func TestContains(t *testing.T) {
-	err := errors.New("file not found")
-	strings.Contains(err.Error(), "not found") // want "assertion on error prose"
-}
+var errTimeout = errors.New("timeout")
 
-func TestHasPrefix(t *testing.T) {
-	err := errors.New("parse: bad input")
-	strings.HasPrefix(err.Error(), "parse") // want "assertion on error prose"
-}
+type diagnostic struct{}
 
-func TestHasSuffix(t *testing.T) {
-	err := errors.New("missing go.mod")
-	strings.HasSuffix(err.Error(), "go.mod") // want "assertion on error prose"
-}
-`
+func (*diagnostic) Error() string { return "timeout" }
 
-const equalitySrc = `package equality
-
-import (
-	"errors"
-	"testing"
-)
-
-func TestEqualDirect(t *testing.T) {
-	err := errors.New("bad request")
-	if err.Error() == "bad request" { // want "assertion on error prose"
+func TestIdentityThroughText(t *testing.T) {
+	var err error = &diagnostic{}
+	if err.Error() == errTimeout.Error() { // want "use errors.Is"
 		t.Log("match")
+	}
+	if (err.Error()) != (&diagnostic{}).Error() { // want "use errors.Is"
+		t.Log("mismatch")
 	}
 }
 
-func TestNotEqualDirect(t *testing.T) {
+func TestLiteral(t *testing.T) {
 	err := errors.New("timeout")
-	if err.Error() != "" { // want "assertion on error prose"
-		t.Log("non-empty")
+	if err.Error() == "timeout" { // want "use errors.Is"
+		t.Log("match")
+	}
+	if strings.Contains(err.Error(), errTimeout.Error()) { // want "use errors.Is"
+		t.Log("match")
+	}
+	if d, ok := errors.AsType[*diagnostic](err); ok && d.Error() != "timeout" {
+		t.Error("bad rendering")
 	}
 }
 
-func TestEqualReversed(t *testing.T) {
-	err := errors.New("conflict")
-	want := "conflict"
-	if want == err.Error() { // want "assertion on error prose"
+func TestIdentity(t *testing.T) {
+	var err error = &diagnostic{}
+	if errors.Is(err, errTimeout) {
 		t.Log("match")
 	}
 }
-`
 
-const oneHopSrc = `package onehop
-
-import (
-	"errors"
-	"strings"
-	"testing"
-)
-
-func TestOneHopContains(t *testing.T) {
-	err := errors.New("invalid config")
-	got := err.Error()
-	strings.Contains(got, "invalid") // want "assertion on error prose"
+func TestDiagnosticContents(t *testing.T) {
+	err := errors.New("request: timeout")
+	if !strings.Contains(err.Error(), "timeout") {
+		t.Error("missing detail")
+	}
+	if err.Error() == "" { // want "use errors.Is"
+		t.Error("empty diagnostic")
+	}
+	if got, want := err.Error(), "request: timeout"; got != want { // want "use errors.Is"
+		t.Errorf("diagnostic = %q, want %q", got, want)
+	}
 }
 
-func TestOneHopEquality(t *testing.T) {
-	err := errors.New("EOF")
+func TestNotAnErrorMethod(t *testing.T) {
+	x := struct{ Error func() string }{Error: func() string { return "timeout" }}
+	if x.Error() == "timeout" {
+		t.Log("match")
+	}
+}
+
+func TestIndirectComparison(t *testing.T) {
+	err := errors.New("timeout")
+	var text = err.Error()
+	if "timeout" == text { // want "use errors.Is"
+		t.Log("match")
+	}
+	text = "unrelated"
+	if text == "timeout" { t.Log("non-error string") }
 	msg := err.Error()
-	if msg == "EOF" { // want "assertion on error prose"
+	if msg == errTimeout.Error() { // want "use errors.Is"
 		t.Log("match")
-	}
-}
-`
-
-const twoHopSrc = `package twohop
-
-import (
-	"errors"
-	"strings"
-	"testing"
-)
-
-func TestTwoHopNotFlagged(t *testing.T) {
-	err := errors.New("deep chain")
-	got := err.Error()
-	alias := got
-	strings.Contains(alias, "deep")
-}
-`
-
-const cleanSrc = `package clean
-
-import (
-	"strings"
-	"testing"
-)
-
-func TestNonErrorString(t *testing.T) {
-	s := "hello world"
-	strings.Contains(s, "world")
-}
-
-func TestStringEquality(t *testing.T) {
-	got := "foo"
-	want := "foo"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
 	}
 }
 `
 
 func TestAnalyzer(t *testing.T) {
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"example.com/m/consumer/consumer_test.go": containsSrc,
-		"example.com/m/equality/equality_test.go": equalitySrc,
-		"example.com/m/onehop/onehop_test.go":     oneHopSrc,
-		"example.com/m/twohop/twohop_test.go":     twoHopSrc,
-		"example.com/m/clean/clean_test.go":       cleanSrc,
+		"example.com/m/consumer/consumer_test.go": testSrc,
 	})
 	if err != nil {
 		t.Fatalf("WriteFiles: %v", err)
 	}
 	defer cleanup()
 
-	analysistest.Run(t, dir, errprose.Analyzer,
-		"example.com/m/consumer",
-		"example.com/m/equality",
-		"example.com/m/onehop",
-		"example.com/m/twohop",
-		"example.com/m/clean",
-	)
+	analysistest.Run(t, dir, errprose.Analyzer, "example.com/m/consumer")
 }

@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// PublishFork copies the main and dispatch journals while the caller holds
-// the quiescent main owner.
-func (j *Journal) PublishFork(runtime ForkRuntime) (_ string, err error) {
+// PublishFork copies the main and dispatch journals while the caller holds the
+// quiescent main owner. The copy ends with runtime and its announcement.
+func (j *Journal) PublishFork(runtime *Runtime, announcement string) (_ string, err error) {
 	if j.scope != ScopeMain {
 		return "", invalidf("fork requires main journal")
 	}
@@ -23,7 +23,13 @@ func (j *Journal) PublishFork(runtime ForkRuntime) (_ string, err error) {
 	if !slices.Contains(main.boundaries, through) {
 		return "", ErrBoundary
 	}
-	if err := validateRecord(Record{Type: RecordForkRuntime, ForkRuntime: &runtime}, ScopeMain); err != nil {
+	captured := Record{
+		Seq:          through + 1,
+		Type:         RecordRuntime,
+		Runtime:      runtime,
+		Announcement: announcement,
+	}
+	if err := validateRecord(captured, ScopeMain); err != nil {
 		return "", err
 	}
 	sourceDir := filepath.Dir(j.path)
@@ -64,11 +70,7 @@ func (j *Journal) PublishFork(runtime ForkRuntime) (_ string, err error) {
 		Through: through,
 		Cause:   CauseFork,
 	}
-	main.records = append(main.records, Record{
-		Seq:         through + 1,
-		Type:        RecordForkRuntime,
-		ForkRuntime: &runtime,
-	})
+	main.records = append(main.records, captured)
 	if err := writeForkJournal(filepath.Join(staging, mainFile), main, ScopeMain, id, id); err != nil {
 		return "", err
 	}
@@ -111,7 +113,7 @@ func writeForkJournal(path string, p parsedJournal, scope JournalScope, owner, s
 		return err
 	}
 	for _, r := range p.records {
-		if r.DispatchBaseline == nil && r.ForkRuntime == nil {
+		if r.DispatchBaseline == nil && r.Raw != nil {
 			data = append(data, r.Raw...)
 			continue
 		}

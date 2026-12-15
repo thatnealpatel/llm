@@ -379,10 +379,7 @@ func newConfiguredLaneSubagentFixture(t *testing.T, provider, curatorProvider ht
 	if err != nil {
 		t.Fatalf("store.NewStore: %v", err)
 	}
-	journal, err := dispatchStore.CreateMain(testSessionID, store.RuntimeBaseline{
-		Inference: *inference,
-		Curator:   curator,
-	})
+	journal, err := dispatchStore.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -392,7 +389,7 @@ func newConfiguredLaneSubagentFixture(t *testing.T, provider, curatorProvider ht
 		RecursiveSpeedMode: fixture.recursiveSpeedMode,
 		StandingPolicy:     fixture.standingPolicy,
 		SessionID:          testSessionID,
-		Inference:          inference,
+		Settings:           &store.Runtime{Inference: *inference},
 		Curator:            curator,
 		Models:             models,
 		Persister:          journal,
@@ -2050,7 +2047,7 @@ func TestGPTVersionEligibility(t *testing.T) {
 }
 
 func TestGPTSelectorMetadata(t *testing.T) {
-	parent := mustNewConfigured(t, &Params{Inference: laneInference("parent"), Models: laneModels(t)}, nil, nil)
+	parent := mustNewConfigured(t, &Params{Settings: &store.Runtime{Inference: *laneInference("parent")}, Models: laneModels(t)}, nil, nil)
 	tool := &subagentTool{}
 	for _, tc := range []struct {
 		model  *llm.Model
@@ -2149,8 +2146,8 @@ func TestClaudeSelectorMetadata(t *testing.T) {
 	t.Parallel()
 	const hosted = "ant/claude-sonnet-5-5"
 	parent := mustNewConfigured(t, &Params{
-		Inference: laneInference("parent"),
-		Models:    laneModels(t),
+		Settings: &store.Runtime{Inference: *laneInference("parent")},
+		Models:   laneModels(t),
 	}, nil, nil)
 	const directory = "/caller-prepared"
 	tool := &subagentTool{}

@@ -13,7 +13,7 @@ func TestPublishForkTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	main, err := s.CreateMain(testSession, testRuntimeBaseline())
+	main, err := s.CreateMain(testSession, initialRuntime())
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -61,13 +61,8 @@ func TestPublishForkTree(t *testing.T) {
 			t.Fatalf("close source lease: %v", err)
 		}
 	}
-	runtime := ForkRuntime{
-		SystemProfile:  "code-review.md",
-		Inference:      testInferenceSettings("edited main prompt"),
-		Speed:          llm.Fast,
-		SpeedRecursive: true,
-	}
-	id, err := main.PublishFork(runtime)
+	runtime := testRuntime()
+	id, err := main.PublishFork(runtime, "fork notice")
 	if err != nil {
 		t.Fatalf("PublishFork: %v", err)
 	}
@@ -79,8 +74,11 @@ func TestPublishForkTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if got, want := replay.Records[len(replay.Records)-1].ForkRuntime, &runtime; !reflect.DeepEqual(got, want) {
+	if got, want := replay.Runtime, runtime; !reflect.DeepEqual(got, want) {
 		t.Errorf("runtime = %+v, want %+v", got, want)
+	}
+	if got, want := replay.Records[len(replay.Records)-1].Announcement, "fork notice"; got != want {
+		t.Errorf("announcement = %q, want %q", got, want)
 	}
 	if got, want := replay.Origin, (&Origin{
 		Session: testSession,
@@ -121,7 +119,7 @@ func TestPublishForkTree(t *testing.T) {
 			}
 		}
 	}
-	next, err := fork.PublishFork(runtime)
+	next, err := fork.PublishFork(runtime, "fork notice")
 	if err != nil {
 		t.Fatalf("fork of fork: %v", err)
 	}
@@ -169,7 +167,7 @@ func TestPublishForkAfterUnfinishedCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	main, err := s.CreateMain(testSession, testRuntimeBaseline())
+	main, err := s.CreateMain(testSession, initialRuntime())
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -187,24 +185,23 @@ func TestPublishForkAfterUnfinishedCompaction(t *testing.T) {
 			t.Fatalf("CommitMessage after: %v", err)
 		}
 	}
-	if err := main.AppendSystemPromptPolicy("", PromptLiteral); err != nil {
-		t.Fatalf("AppendSystemPromptPolicy: %v", err)
+	for range 2 {
+		if _, err := main.CommitRuntime(new(initialRuntime()), ""); err != nil {
+			t.Fatalf("CommitRuntime: %v", err)
+		}
 	}
-	if _, err := main.CommitSystemPrompt("", "", ""); err != nil {
-		t.Fatalf("CommitSystemPrompt: %v", err)
+	if _, err := main.CommitMessage(testSeed("discarded before fork")); err != nil {
+		t.Fatalf("CommitMessage before rewind: %v", err)
+	}
+	if err := main.Rewind(7); err != nil {
+		t.Fatalf("Rewind(7): %v", err)
 	}
 	source, err := main.Replay()
 	if err != nil {
 		t.Fatalf("Replay source prompts: %v", err)
 	}
-	runtime := ForkRuntime{
-		Inference:          testInferenceSettings(""),
-		PromptPolicy:       PromptLiteral,
-		CompactionOverride: new(0),
-		Speed:              llm.Fast,
-		SpeedRecursive:     true,
-	}
-	id, err := main.PublishFork(runtime)
+	runtime := testRuntime()
+	id, err := main.PublishFork(runtime, "")
 	if err != nil {
 		t.Fatalf("PublishFork: %v", err)
 	}
@@ -225,7 +222,7 @@ func TestPublishForkAfterUnfinishedCompaction(t *testing.T) {
 	if got, want := fork.Messages, source.Messages; !reflect.DeepEqual(got, want) {
 		t.Errorf("messages = %+v, want %+v", got, want)
 	}
-	if got, want := fork.Records[len(source.Records)].ForkRuntime, &runtime; !reflect.DeepEqual(got, want) {
+	if got, want := fork.Runtime, runtime; !reflect.DeepEqual(got, want) {
 		t.Errorf("runtime = %+v, want %+v", got, want)
 	}
 }

@@ -35,9 +35,18 @@ func TestStatusWire(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	for name, want := range map[string]string{"running_version": `""`, "roles": `[]`} {
+	for name, want := range map[string]string{"version": `""`, "roles": `[]`} {
 		if got := string(fields[name]); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	var util map[string]uint64
+	if err := json.Unmarshal(fields["util"], &util); err != nil {
+		t.Fatalf("decode util: %v", err)
+	}
+	for _, key := range []string{"cores", "cpu_busy_ticks", "cpu_total_ticks", "mem_total_bytes", "mem_available_bytes", "disk_total_bytes", "disk_free_bytes"} {
+		if _, ok := util[key]; !ok {
+			t.Errorf("util[%q] missing, want counter", key)
 		}
 	}
 	if got, ok := fields["operation"]; ok {
@@ -83,7 +92,7 @@ func TestActiveUpgradeAdmission(t *testing.T) {
 	if status.Operation == nil || status.Operation.ID != "active" || status.Operation.State != "running" {
 		t.Errorf("status operation = %+v, want existing active operation", status.Operation)
 	}
-	if status.RunningVersion != "v1.0.0" || !slices.Equal(status.Roles, executor.Config.Roles) || len(status.Installed) != 2 {
+	if status.Version != "v1.0.0" || !slices.Equal(status.Roles, executor.Config.Roles) || len(status.Installed) != 2 {
 		t.Errorf("status = %+v, want running v1.0.0, sandbox role and two installed binary reports", status)
 	}
 }

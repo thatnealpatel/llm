@@ -9,10 +9,22 @@ import (
 
 type PromptPolicy string
 
-const PromptLiteral PromptPolicy = "literal"
+// The empty policy renders current
+// guidance when a session reopens.
+const (
+	// PromptLiteral keeps the recorded
+	// prompt verbatim and rejects profile
+	// changes.
+	PromptLiteral PromptPolicy = "literal"
+	// PromptCaptured keeps the recorded
+	// prompt verbatim on reopen, as a fork
+	// does, but lets a profile or model
+	// change render it again.
+	PromptCaptured PromptPolicy = "captured"
+)
 
 func (p PromptPolicy) validate() error {
-	if p != "" && p != PromptLiteral {
+	if p != "" && p != PromptLiteral && p != PromptCaptured {
 		return invalidf("prompt policy is invalid")
 	}
 	return nil

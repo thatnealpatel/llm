@@ -1,0 +1,30 @@
+enable (
+	./... patel.codes/llm/internal/vet/antisynctest.Analyzer
+	./... patel.codes/llm/internal/vet/argfunc.Analyzer
+	./... patel.codes/llm/internal/vet/bindall.Analyzer
+	./... patel.codes/llm/internal/vet/cmdtest.Analyzer
+	./... patel.codes/llm/internal/vet/compactlit.Analyzer
+	./... patel.codes/llm/internal/vet/contextfield.Analyzer
+	./... patel.codes/llm/internal/vet/copyname.Analyzer
+	./... patel.codes/llm/internal/vet/errprose.Analyzer
+	./... patel.codes/llm/internal/vet/exectest.Analyzer
+	./... patel.codes/llm/internal/vet/exttest.Analyzer
+	./... patel.codes/llm/internal/vet/fatalgoroutine.Analyzer
+	./... patel.codes/llm/internal/vet/funcvar.Analyzer
+	./... patel.codes/llm/internal/vet/gotwant.Analyzer
+	./... patel.codes/llm/internal/vet/httpstate.Analyzer
+	./... patel.codes/llm/internal/vet/leafatal.Analyzer
+	./... patel.codes/llm/internal/vet/newserver.Analyzer
+	./... patel.codes/llm/internal/vet/nolatest.Analyzer
+	./... patel.codes/llm/internal/vet/stalecapture.Analyzer
+	./... patel.codes/llm/internal/vet/stdguard.Analyzer
+	./... patel.codes/llm/internal/vet/tablerow.Analyzer
+	./... patel.codes/llm/internal/vet/tailreturn.Analyzer
+	./... patel.codes/llm/internal/vet/tctx.Analyzer
+	./... patel.codes/llm/internal/vet/testdoc.Analyzer
+	./... patel.codes/llm/internal/vet/testnow.Analyzer
+	./... patel.codes/llm/internal/vet/testseam.Analyzer
+	./... patel.codes/llm/internal/vet/testsleep.Analyzer
+	./... patel.codes/llm/internal/vet/testtransport.Analyzer
+	./... patel.codes/llm/internal/vet/varblock.Analyzer
+)

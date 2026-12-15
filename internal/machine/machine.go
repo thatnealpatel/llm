@@ -23,14 +23,17 @@ type memoryStats struct {
 	totalKB, availableKB uint64
 }
 
-// Utilization reports machine capacity,
-// sampled CPU utilization, and current
-// memory and root-disk usage.
+// Utilization reports CPU tick deltas
+// over one sample and instantaneous
+// memory and root filesystem counters.
 type Utilization struct {
-	Cores       int
-	CPUUtil     float64
-	MemUsedGB   float64
-	DiskUsedGiB float64
+	Cores             int    `json:"cores"`
+	CPUBusyTicks      uint64 `json:"cpu_busy_ticks"`
+	CPUTotalTicks     uint64 `json:"cpu_total_ticks"`
+	MemTotalBytes     uint64 `json:"mem_total_bytes"`
+	MemAvailableBytes uint64 `json:"mem_available_bytes"`
+	DiskTotalBytes    uint64 `json:"disk_total_bytes"`
+	DiskFreeBytes     uint64 `json:"disk_free_bytes"`
 }
 
 // Snapshot reads machine capacity, CPU
@@ -56,7 +59,8 @@ func Snapshot() (Utilization, error) {
 		return Utilization{}, fmt.Errorf("read disk stats: %w", err)
 	}
 	utilization := calculate(before, cpu, memory)
-	utilization.DiskUsedGiB = float64(filesystem.Blocks-filesystem.Bfree) * float64(filesystem.Bsize) / (1 << 30)
+	utilization.DiskTotalBytes = filesystem.Blocks * uint64(filesystem.Bsize)
+	utilization.DiskFreeBytes = filesystem.Bfree * uint64(filesystem.Bsize)
 	return utilization, nil
 }
 
@@ -142,17 +146,12 @@ func parseMemory(reader io.Reader) (memoryStats, error) {
 }
 
 func calculate(before, after cpuStats, memory memoryStats) Utilization {
-	totalGiB := float64(memory.totalKB) / (1024 * 1024)
-	availableGiB := float64(memory.availableKB) / (1024 * 1024)
-	var cpuUtil float64
-	total := clampedSub(after.total, before.total)
-	if total != 0 {
-		cpuUtil = float64(clampedSub(after.busy, before.busy)) / float64(total) * 100
-	}
 	return Utilization{
-		Cores:     after.cores,
-		CPUUtil:   cpuUtil,
-		MemUsedGB: totalGiB - availableGiB,
+		Cores:             after.cores,
+		CPUBusyTicks:      clampedSub(after.busy, before.busy),
+		CPUTotalTicks:     clampedSub(after.total, before.total),
+		MemTotalBytes:     memory.totalKB * 1024,
+		MemAvailableBytes: memory.availableKB * 1024,
 	}
 }
 

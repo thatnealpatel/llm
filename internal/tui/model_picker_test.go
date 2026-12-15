@@ -27,8 +27,8 @@ func requireModelPickerResult(t *testing.T, cmd tea.Cmd) modelPickerResultMsg {
 func newPickerModel(t *testing.T, live *llm.Model) model {
 	t.Helper()
 	a := newTestAgent(t, &agent.Params{
-		Inference: testInference(live),
-		Models:    newTestModelRegistry(t),
+		Settings: testRuntime(live),
+		Models:   newTestModelRegistry(t),
 	})
 	return newOwnedTestModel(t, a, newToolEventQueue(), "", "", Params{})
 }

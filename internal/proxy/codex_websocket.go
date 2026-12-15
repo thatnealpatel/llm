@@ -39,7 +39,7 @@ func isWebSocketUpgrade(r *http.Request) bool {
 // upstream connection, so connection-local continuation stays coherent.
 // Each response.create is admitted, accounted, and journaled like one HTTP
 // inference. #1446
-func (p *proxy) serveCodexWebSocket(w http.ResponseWriter, r *http.Request, peer string) {
+func (p *proxy) serveCodexWebSocket(w http.ResponseWriter, r *http.Request, peer, fqdn string) {
 	session := r.Header.Get(security.HeaderSession)
 	if _, err := uuid.Parse(session); err != nil {
 		session = "untagged:" + peer
@@ -97,6 +97,7 @@ func (p *proxy) serveCodexWebSocket(w http.ResponseWriter, r *http.Request, peer
 		client:   client,
 		upstream: upstream,
 		peer:     peer,
+		fqdn:     fqdn,
 		session:  session,
 	}
 	relay.run(r.Context())
@@ -150,6 +151,7 @@ type codexWebSocketRelay struct {
 	client   *websocket.Conn
 	upstream *websocket.Conn
 	peer     string
+	fqdn     string
 	session  string
 
 	mu          sync.Mutex
@@ -246,6 +248,7 @@ func (r *codexWebSocketRelay) dispatch(ctx context.Context, typ websocket.Messag
 	active := &codexWebSocketResponse{
 		meta: relayMeta{
 			peer:    r.peer,
+			fqdn:    r.fqdn,
 			session: r.session,
 			backend: string(llm.Codex),
 			obs:     obs,
@@ -335,6 +338,9 @@ func (r *codexWebSocketRelay) pumpUpstream(ctx context.Context) {
 				errClass = "auth"
 			} else if event.Type != "response.completed" && event.Type != "response.incomplete" {
 				errClass = cmp.Or(codexErrorCode(data), "error")
+				if reason := codexBlockReason(status, data); reason != "" {
+					r.p.notifyCodexBlock(active.meta, reason)
+				}
 			}
 			r.finish(active, status, errClass, event.Type, writeErr)
 		}

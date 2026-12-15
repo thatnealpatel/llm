@@ -53,7 +53,7 @@ func TestAcceptedChildWaitsForOrdinaryCompaction(t *testing.T) {
 				finished <- struct{}{}
 			}
 		}, &laneSubagentFixture{root: home})
-		harness, err := cortex.HarnessContext(fixture.running.agent.runtime, workspace, location)
+		harness, err := cortex.HarnessContext(fixture.running.agent.runtime, workspace, location, false)
 		if err != nil {
 			t.Fatalf("render workspace context: %v", err)
 		}

@@ -61,5 +61,5 @@ esac
 curl --noproxy '*' --fail --silent --show-error \
     --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 30 \
     --connect-timeout 1 --max-time 2 "http://$ip:{{.YahdPort}}/status" |
-    jq -e '.roles == ["sandbox"] and (.running_version | type == "string" and length > 0)' >/dev/null
+    jq -e '.roles == ["sandbox"] and (.version | type == "string" and length > 0)' >/dev/null
 printf 'yah enroll: yahd is ready as %s\n' "$user"

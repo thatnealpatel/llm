@@ -24,6 +24,13 @@ func aliasFormats(t *testAlias) {
  t.Fatalf(expected, 1) // want "use got/want formats for testing assertions"
  (*check.T).Errorf(t, "expected %v", 1) // want "use got/want formats for testing assertions"
  t.Errorf("got %v, want %v", 1, 2)
+ t.Fatalf("decode expected provider: %v", 1)
+ t.Fatalf("read expected %s: %v", "response", 1)
+ t.Errorf("expected error, got nil") // want "use got/want"
+ t.Errorf("expected 3 items, got %d", 2) // want "use got/want"
+ t.Errorf("expected=%d", 3) // want "use got/want"
+ t.Errorf("got %d, expected 3", 2) // want "use got/want"
+ t.Errorf("got %d but expected 3", 2) // want "use got/want"
  t.Errorf("unexpected %v", 1)
  t.Errorf("shoulder %v", 1)
  t.Errorf("expectedValue %v", 1)

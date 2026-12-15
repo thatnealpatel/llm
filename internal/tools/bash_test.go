@@ -2,7 +2,6 @@ package tools
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -117,28 +116,6 @@ func TestBashRequiresSystemdRun(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "marker")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("unscoped command marker: %v, want not found", err)
-	}
-}
-
-func TestBashPreparesLakeInAssignedScope(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	stop := errors.New("stop before command execution")
-	bash := &Bash{
-		PrepareLakeBuild: func(_ context.Context, got string) error {
-			if got != dir {
-				t.Errorf("Lake preparation directory = %q, want %q", got, dir)
-			}
-			return stop
-		},
-	}
-	ctx := WithScope(t.Context(), NewScope(dir))
-	result := bash.Run(ctx, jsontext.Value(`{"command":"lake build"}`))
-	if !errors.Is(result.Error, stop) {
-		t.Errorf("Bash error = %v, want %v", result.Error, stop)
-	}
-	if result.BashExecution != nil {
-		t.Errorf("Bash execution = %+v, want nil before launch", result.BashExecution)
 	}
 }
 

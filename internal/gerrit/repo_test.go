@@ -47,7 +47,7 @@ func TestParseRemoteBranch(t *testing.T) {
 			if !errors.Is(err, tc.err) {
 				t.Errorf("parseRemoteBranch error = %v, want %v", err, tc.err)
 			}
-			if err != nil && !strings.Contains(err.Error(), "tools/yah") { //yah:exempt errprose: The error must name the project; ErrBranch is checked above.
+			if err != nil && !strings.Contains(err.Error(), "tools/yah") {
 				t.Errorf("parseRemoteBranch error = %v, want project name", err)
 			}
 			if branch != tc.branch {

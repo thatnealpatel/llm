@@ -693,7 +693,7 @@ func TestAvailableTransportFailureIsNotAbsence(t *testing.T) {
 
 func gitRun(t *testing.T, dir string, args ...string) []byte {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", args...) //yah:exempt exectest: Release publication must be exercised against real local Git repositories and a bare remote.
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-09-10T00:00:00Z", "GIT_COMMITTER_DATE=2026-09-10T00:00:00Z")
 	output, err := cmd.CombinedOutput()

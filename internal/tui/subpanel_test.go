@@ -1383,13 +1383,35 @@ func TestUnregisteredToolInChildPreviews(t *testing.T) {
 func TestLiveRowPreviews(t *testing.T) {
 	m := newTestModel(t)
 	for _, id := range []string{"a", "b"} {
-		m.registry.applySubagent(agent.SubagentEvent{Phase: agent.SubagentStarted, ID: id, Slug: "dup"}, time.Time{})
+		m.registry.applySubagent(agent.SubagentEvent{
+			Phase: agent.SubagentStarted,
+			ID:    id,
+			Slug:  "dup",
+		}, time.Time{})
 	}
 	for _, ev := range []agent.ToolEvent{
 		{Phase: agent.ToolStart, Name: "main-only"},
-		{Phase: agent.ToolStart, AgentID: "b", Name: "read", Detail: "child-only"},
-		{Phase: agent.ToolStart, AgentID: "b", TaskSlug: "job", CallID: "c", Name: "bash", Detail: "run"},
-		{Phase: agent.ToolProgress, AgentID: "b", TaskSlug: "job", CallID: "c", Output: strings.Repeat("old\n", activityPreviewMax) + strings.Repeat("界", 10000) + "\n\x1b[31mnew\x1b[0m\tline\n"},
+		{
+			Phase:   agent.ToolStart,
+			AgentID: "b",
+			Name:    "read",
+			Detail:  "child-only",
+		},
+		{
+			Phase:    agent.ToolStart,
+			AgentID:  "b",
+			TaskSlug: "job",
+			CallID:   "c",
+			Name:     "bash",
+			Detail:   "run",
+		},
+		{
+			Phase:    agent.ToolProgress,
+			AgentID:  "b",
+			TaskSlug: "job",
+			CallID:   "c",
+			Output:   strings.Repeat("old\n", activityPreviewMax) + strings.Repeat("界", 10000) + "\n\x1b[31mnew\x1b[0m\tline\n",
+		},
 	} {
 		m.registry.applyTool(ev)
 	}

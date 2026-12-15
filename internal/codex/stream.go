@@ -120,7 +120,7 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-type streamError struct {
+type StreamError struct {
 	Code     string
 	Message  string
 	PlanType string
@@ -128,7 +128,7 @@ type streamError struct {
 	Fields   []string
 }
 
-func (e *streamError) Error() string {
+func (e *StreamError) Error() string {
 	var b strings.Builder
 	b.WriteString("codex: ")
 	if e.Code != "" {
@@ -151,11 +151,11 @@ func (e *streamError) Error() string {
 // IsCyberPolicy reports an exact typed
 // Codex cybersecurity policy rejection.
 func IsCyberPolicy(err error) bool {
-	var policy *streamError
+	var policy *StreamError
 	return errors.As(err, &policy) && policy.Code == "cyber_policy"
 }
 
-func (e *streamError) Unwrap() error {
+func (e *StreamError) Unwrap() error {
 	if e.Code == "context_length_exceeded" {
 		return llm.ErrContextCapacity
 	}
@@ -377,9 +377,9 @@ func newStreamError(payload []byte) error {
 		ep = env.Response.Error
 	}
 	if ep == nil {
-		return &streamError{Message: "stream failed without an error payload"}
+		return &StreamError{Message: "stream failed without an error payload"}
 	}
-	return &streamError{
+	return &StreamError{
 		Code:     ep.Code,
 		Message:  ep.Message,
 		PlanType: ep.PlanType,

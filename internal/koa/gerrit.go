@@ -68,6 +68,27 @@ func (k *koa) changeDetail(ctx context.Context, change string) (*changeDetail, e
 	return &d, nil
 }
 
+func (k *koa) revisionMergeable(ctx context.Context, change, revision string) (*bool, error) {
+	var m struct {
+		Mergeable  *bool  `json:"mergeable"`
+		SubmitType string `json:"submit_type"`
+	}
+	if err := k.gerritJSON(ctx, []string{"changes", change, "revisions", revision, "mergeable"}, nil, &m); err != nil {
+		return nil, err
+	}
+	if m.Mergeable == nil {
+		return nil, fmt.Errorf("revision %s: missing mergeable result", revision)
+	}
+	// Gerrit omits submit_type when the
+	// revision is no longer current or the
+	// change is abandoned. Its false is a
+	// placeholder, not a computation.
+	if m.SubmitType == "" {
+		return nil, nil
+	}
+	return m.Mergeable, nil
+}
+
 func (k *koa) changeComments(ctx context.Context, change string) (map[string][]commentInfo, error) {
 	m := map[string][]commentInfo{}
 	if err := k.gerritJSON(ctx, []string{"changes", change, "comments"}, nil, &m); err != nil {

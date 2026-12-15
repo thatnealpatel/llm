@@ -48,9 +48,7 @@ func newCancellationAgent(t *testing.T) *agent.Agent {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := disk.CreateMain(session, store.RuntimeBaseline{
-		Inference: *testInference(nil),
-	})
+	journal, err := disk.CreateMain(session, *testRuntime(nil))
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -63,7 +61,7 @@ func newCancellationAgent(t *testing.T) *agent.Agent {
 		return tools.Result{Error: context.Cause(ctx)}
 	})
 	spawn := agent.SubagentTool(&agent.SubagentConfig{Store: disk})
-	model := testInference(nil).Model
+	model := testRuntime(nil).Inference.Model
 	model.ModelID = llm.ORDeepSeekV41Flash.ModelID
 	models, err := llm.NewRegistry(model.URI)
 	if err != nil {
@@ -74,7 +72,7 @@ func newCancellationAgent(t *testing.T) *agent.Agent {
 	a, err := agent.New(t.Context(), &agent.Params{
 		HTTPClient: server.Client(),
 		Dispatch:   childSelector{},
-		Inference:  testInference(&model),
+		Settings:   testRuntime(&model),
 		Models:     models,
 		Catalog:    stubCatalog(),
 		SessionID:  session,

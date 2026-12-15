@@ -416,12 +416,7 @@ func runLiteralEditAt(ctx context.Context, cwd string, m jsontext.Value) Result 
 		return Result{Error: &EditError{Code: CodeWriteFailed, Detail: fmt.Sprintf("failed to write file %q: %v", path, err)}, Mutation: fail(CodeWriteFailed)}
 	}
 
-	summary := fmt.Sprintf("applied %d edits\nchanged %d regions", len(edits), len(edits))
-	diff := boundedEditDiff(path, current, out, edits, max(0, maxEditOutput-len(summary)-2))
-	if diff != "" {
-		summary += "\n\n" + diff
-	}
-	return Result{Output: boundEditOutput(summary), Mutation: literalReport(path, input, true, "")}
+	return Result{Output: editOutput(path, current, out, edits), Mutation: literalReport(path, input, true, "")}
 }
 
 type EditError struct {

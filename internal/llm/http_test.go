@@ -15,11 +15,11 @@ import (
 	"time"
 )
 
-type failTransport struct { //yah:exempt testtransport: injects connection failures and counts transport-level retry attempts
+type failTransport struct {
 	calls int
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error) //yah:exempt testtransport: wraps response-body reads to cancel after headers while preserving generation identity
+type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 

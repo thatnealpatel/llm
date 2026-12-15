@@ -20,7 +20,7 @@ import (
 func Run(index *module.Index) []module.Finding {
 	fields := make(fieldSet)
 	for _, pkg := range index.Pkgs {
-		if vet.IsSelfPath(pkg.PkgPath) || pkg.PkgPath == "patel.codes/llm/cmd/yet" {
+		if vet.IsSelfPath(pkg.PkgPath) {
 			continue
 		}
 		if pkg.TypesInfo != nil {

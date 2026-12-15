@@ -656,7 +656,7 @@ func TestOpenAlexRichProviderData(t *testing.T) {
 		t.Fatalf("decode raw provider: %v", err)
 	}
 	if err := json.Unmarshal(encoded, &want); err != nil {
-		t.Fatalf("decode expected provider: %v", err) //yah:exempt
+		t.Fatalf("decode expected provider: %v", err)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("provider response = %#v, want %#v", got, want)

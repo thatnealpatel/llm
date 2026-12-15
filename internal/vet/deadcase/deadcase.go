@@ -60,7 +60,7 @@ func Run(idx *module.Index) []module.Finding {
 				other[pos] = true
 			}
 		}
-		if vet.IsSelfPath(p.PkgPath) || p.PkgPath == "patel.codes/llm/cmd/yet" {
+		if vet.IsSelfPath(p.PkgPath) {
 			continue
 		}
 		for id, obj := range p.TypesInfo.Defs {

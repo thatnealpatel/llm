@@ -43,7 +43,8 @@ only the workspace directory.`},
 for Human review. Git uses committed HEAD. jj includes saved
 edits in @ if described, otherwise it proposes @-. Each
 proposed commit needs a Change-Id.
-Stamps Claude-Session when CLAUDECODE=1, otherwise Yah-Session.
+Stamps Yah-Session when YAH_SESSION is nonempty. Otherwise, when
+CLAUDECODE=1, stamps Claude-Session using CLAUDE_CODE_SESSION_ID.
 No marker is posted if the selected session ID is unset.`},
 		{"fs checkout", "<num>", checkout},
 		{"fs track", "<name>", "Enroll the current directory and print its Gerrit project link."},

@@ -1,70 +1,197 @@
 package tui
 
 import (
+	"context"
 	"encoding/json/v2"
+	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"patel.codes/llm/internal/agent"
 	"patel.codes/llm/internal/llm"
 	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/store"
+	"patel.codes/llm/internal/tools"
 )
 
 type rewindState struct {
-	items  []rewindItem
+	replay *store.Replay
+	rows   []rewindRow
 	cursor int
 }
 
-type rewindItem struct {
-	role      llm.Role
-	time      time.Time
-	text      string
-	boundary  uint64
-	enterable bool
+// rewindRow groups the active records in
+// seqs. A row is selectable when it ends
+// at a rewind cut after the baseline.
+type rewindRow struct {
+	seqs       string
+	before     uint64
+	kind       string
+	text       string
+	selectable bool
 }
 
 const (
 	rewindPreviewRunes = 60
 
-	rewindRows = 10
+	rewindWindow = 10
+
+	rewindUsage = "usage: /rewind [first sequence to discard]"
 )
 
 type rewindLoadedMsg struct {
 	generation uint64
-	items      []rewindItem
+	replay     *store.Replay
+	// before is a numeric target; zero opens the picker.
+	before uint64
 }
 
-func (m *model) enterRewind() tea.Cmd {
+type rewoundMsg struct {
+	through uint64
+	prefill string
+	err     error
+}
+
+func (m *model) rewindSlash(args []string) tea.Cmd {
+	var before uint64
+	switch len(args) {
+	case 0:
+	case 1:
+		n, err := strconv.ParseUint(args[0], 10, 64)
+		if err != nil || n == 0 {
+			return m.printLocalBlock(hintBlock{rewindUsage})
+		}
+		before = n
+	default:
+		return m.printLocalBlock(hintBlock{rewindUsage})
+	}
+	if m.busy {
+		return m.printLocalBlock(hintBlock{"rewind: finish the current turn first"})
+	}
 	m.rewindGeneration++
 	generation := m.rewindGeneration
 	loader := m.loader
 	session := m.session
 	m.rw = rewindState{cursor: -1}
-	m.overlay = overlayRewind
+	if before == 0 {
+		m.overlay = overlayRewind
+	} else {
+		m.rewinding = true
+	}
 	return func() tea.Msg {
-		replay := loader.replay(security.Root, session)
-		return rewindLoadedMsg{generation: generation, items: rewindItems(replay)}
+		return rewindLoadedMsg{
+			generation: generation,
+			replay:     loader.replay(security.Root, session),
+			before:     before,
+		}
 	}
 }
 
-func (m *model) applyRewindItems(items []rewindItem) bool {
+func (m *model) rewindLoaded(msg rewindLoadedMsg) tea.Cmd {
+	if msg.generation != m.rewindGeneration || msg.before == 0 && m.overlay != overlayRewind {
+		return nil
+	}
+	m.rewinding = false
+	if msg.replay == nil {
+		m.overlay = overlayNone
+		return m.printLocalBlock(errorBlock{"rewind: cannot read the session journal"})
+	}
+	if msg.before != 0 {
+		return m.rewindTo(msg.replay, msg.before)
+	}
+	rows := rewindRows(msg.replay, m.tools)
 	cursor := -1
-	for i := range items {
-		if items[i].enterable {
+	for i, row := range rows {
+		if row.selectable {
 			cursor = i
 		}
 	}
 	if cursor < 0 {
-		return false
+		m.overlay = overlayNone
+		return m.printLocalBlock(hintBlock{"rewind: no earlier point to rewind to"})
 	}
-	m.rw.items = items
-	m.rw.cursor = cursor
-	return true
+	m.rw = rewindState{
+		replay: msg.replay,
+		rows:   rows,
+		cursor: cursor,
+	}
+	return nil
+}
+
+func (m *model) rewindTo(replay *store.Replay, before uint64) tea.Cmd {
+	targets := replay.RewindTargets()
+	i, found := slices.BinarySearch(targets, before)
+	switch {
+	case len(targets) == 0:
+		return m.printLocalBlock(hintBlock{"rewind: no earlier point to rewind to"})
+	case !found && i == 0:
+		return m.printLocalBlock(hintBlock{fmt.Sprintf("rewind: first selectable entry is %d", targets[0])})
+	case !found && i == len(targets):
+		return m.printLocalBlock(hintBlock{fmt.Sprintf("rewind: last selectable entry is %d", targets[i-1])})
+	case !found:
+		return m.printLocalBlock(hintBlock{fmt.Sprintf("rewind: %d is not an entry start; nearest are %d and %d", before, targets[i-1], targets[i])})
+	}
+	through := replay.RewindCuts[i]
+	prefill := ""
+	for _, message := range replay.Messages {
+		if message.Seq >= before && message.Role == llm.RoleUser {
+			prefill = message.Message.Text
+			break
+		}
+	}
+	if m.promptPending != nil || m.modelPickerInFlight || m.modelPickerLatest != nil || m.compactionInFlight {
+		return m.printLocalBlock(errorBlock{"rewind: configuration pending"})
+	}
+	m.rewinding = true
+	a, l := m.agent, m.lifecycle
+	return l.command(func(ctx context.Context) tea.Msg {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.admitting || l.queued || l.configuring != 0 {
+			return rewoundMsg{err: agent.ErrAdmissionBusy}
+		}
+		return rewoundMsg{
+			through: through,
+			prefill: prefill,
+			err:     a.Rewind(ctx, through),
+		}
+	})
+}
+
+// rewound quits so the caller reopens the session
+// from its journal. A draft in the input outlives
+// the discarded prompt.
+func (m *model) rewound(msg rewoundMsg) tea.Cmd {
+	if msg.err != nil {
+		m.rewinding = false
+		return m.printLocalBlock(errorBlock{"rewind: " + msg.err.Error()})
+	}
+	prefill := msg.prefill
+	if draft := m.input.Value(); strings.TrimSpace(draft) != "" {
+		prefill = m.expandPastePayloads(draft)
+	}
+	m.rewind = &Rewind{Through: msg.through, Prefill: prefill}
+	m.overlay = overlayNone
+	hint := hintBlock{fmt.Sprintf("Rewound. Last entry kept: %d. Later records stay in the journal but leave the context. Files, commands, and other external effects were not undone.", msg.through)}
+	l := m.lifecycle
+	return tea.Sequence(
+		m.printLocalBlock(hint),
+		// Closing admission quits the program,
+		// so it must follow the print.
+		func() tea.Msg {
+			l.closeAdmission()
+			return tea.QuitMsg{}
+		},
+	)
 }
 
 func (m *model) restoreQueued() bool {
@@ -92,58 +219,85 @@ func (m *model) restoreQueued() bool {
 	return true
 }
 
-func rewindItems(replay *store.Replay) []rewindItem {
-	if replay == nil {
-		return nil
-	}
-	items := make([]rewindItem, 0, len(replay.Records))
-	for _, rec := range replay.Records {
-		var announcement string
-		switch rec.Type {
-		case store.RecordSystemPrompt:
-			announcement = rec.Announcement
-		case store.RecordForkRuntime:
-			announcement = rec.ForkRuntime.Announcement
-		}
-		if announcement != "" {
-			items = append(items, rewindItem{role: llm.RoleSystem, text: announcement})
+// rewindRows closes a row at each rewind cut and each rewind record, so an
+// assistant invocation shares a row with its tool results and a compaction's
+// messages share a row with its end.
+func rewindRows(replay *store.Replay, displays map[string]tools.Display) []rewindRow {
+	cuts := replay.RewindCuts
+	var (
+		rows  []rewindRow
+		start int
+	)
+	for i, record := range replay.Records {
+		_, cut := slices.BinarySearch(cuts, record.Seq)
+		if !cut && record.Type != store.RecordRewind {
 			continue
 		}
-		role := rec.Role
-		if role == llm.RoleTool || rec.Type != store.RecordMessage {
-			continue
+		group := replay.Records[start : i+1]
+		seqs := strconv.FormatUint(record.Seq, 10)
+		if len(group) > 1 {
+			seqs = fmt.Sprintf("%d–%d", group[0].Seq, record.Seq)
 		}
-		text := recMsgText(rec.Msg)
-		if role == llm.RoleAssistant && text == "" {
-			continue
-		}
-		var boundary uint64
-		enterable := role == llm.RoleUser
-		if enterable {
-			for _, row := range replay.UserRows {
-				if row.Seq == rec.Seq {
-					boundary = row.Boundary
-					break
-				}
-			}
-		}
-		items = append(items, rewindItem{
-			role:      role,
-			time:      rec.Timestamp,
-			text:      text,
-			boundary:  boundary,
-			enterable: enterable,
+		kind, text := rewindLabel(group, displays)
+		rows = append(rows, rewindRow{
+			seqs:       seqs,
+			before:     group[0].Seq,
+			kind:       kind,
+			text:       text,
+			selectable: cut && start != 0,
 		})
+		start = i + 1
 	}
-	return items
+	return rows
 }
 
-func recMsgText(raw []byte) string {
-	var m llm.Message
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
+func rewindLabel(group []store.Record, displays map[string]tools.Display) (kind, text string) {
+	first, last := group[0], group[len(group)-1]
+	switch last.Type {
+	case store.RecordCompactionEnd:
+		return "compaction", "Context compacted"
+	case store.RecordRewind:
+		return "rewind", fmt.Sprintf("Rewound. Last entry kept: %d", last.RewindThrough)
 	}
-	return m.Text
+	switch first.Type {
+	case store.RecordMessage:
+		var message llm.Message
+		if err := json.Unmarshal(first.Msg, &message); err != nil {
+			return string(first.Role), ""
+		}
+		if len(message.ToolCalls) == 0 {
+			return string(first.Role), message.Text
+		}
+		call := message.ToolCalls[0]
+		kind = call.Name
+		if n := len(message.ToolCalls); n > 1 {
+			kind += fmt.Sprintf(" +%d", n-1)
+		}
+		if message.Text != "" {
+			return kind, message.Text
+		}
+		if display := displays[call.Name]; display.Formatter != nil && len(group) > 1 {
+			var result llm.Message
+			if json.Unmarshal(group[1].Msg, &result) == nil {
+				return kind, display.Formatter.Summary(call.Input, result.Text)
+			}
+		}
+		return kind, string(call.Input)
+	case store.RecordDiagnostic:
+		var notice Notice
+		if first.Name == NoticeDiagnostic && json.Unmarshal(first.Data, &notice) == nil {
+			return notice.Kind, notice.Text
+		}
+		return "diagnostic", first.Name
+	case store.RecordRuntime:
+		if first.Announcement != "" {
+			return "system", first.Announcement
+		}
+		return "runtime", first.Runtime.String()
+	case store.RecordCompactionStart:
+		return "compaction", "Compaction started"
+	}
+	return string(first.Type), ""
 }
 
 const accountingRequestTimeout = 2 * time.Second
@@ -186,80 +340,65 @@ func (diskLoader) replay(dir, session string) *store.Replay {
 func (m *model) updateRewind(msg tea.KeyMsg) (tea.Cmd, bool) {
 	switch msg.String() {
 	case "esc":
+		m.rw = rewindState{}
 		m.overlay = overlayNone
 		return nil, true
 	case "up", "k":
-		m.rewindCursorUp()
+		if m.rw.cursor > 0 {
+			m.rw.cursor--
+		}
 		return nil, true
 	case "down", "j":
-		m.rewindCursorDown()
+		if m.rw.cursor < len(m.rw.rows)-1 {
+			m.rw.cursor++
+		}
 		return nil, true
 	case "enter":
-		return m.rewindSelect(), true
+		if m.rw.cursor < 0 || !m.rw.rows[m.rw.cursor].selectable {
+			return nil, true
+		}
+		m.overlay = overlayNone
+		cmd := m.rewindTo(m.rw.replay, m.rw.rows[m.rw.cursor].before)
+		m.rw = rewindState{}
+		return cmd, true
 	}
 	return nil, true
 }
 
-func (m *model) rewindCursorUp() {
-	if m.rw.cursor > 0 {
-		m.rw.cursor--
-	}
-}
-
-func (m *model) rewindCursorDown() {
-	if m.rw.cursor < len(m.rw.items)-1 {
-		m.rw.cursor++
-	}
-}
-
-func (m *model) rewindSelect() tea.Cmd {
-	if m.rw.cursor < 0 || m.rw.cursor >= len(m.rw.items) {
-		return nil
-	}
-	item := m.rw.items[m.rw.cursor]
-	if !item.enterable || item.boundary == 0 {
-		return nil
-	}
-	m.forkReq = &ForkRequest{
-		SourceSession: m.session,
-		ThroughSeq:    item.boundary,
-	}
-	m.overlay = overlayNone
-	return m.quit()
-}
-
 func (m model) rewindView() string {
-	items := m.rw.items
-	start := max(0, m.rw.cursor-rewindRows+1)
-	if start+rewindRows > len(items) {
-		start = max(0, len(items)-rewindRows)
+	rows := m.rw.rows
+	start := max(0, m.rw.cursor-rewindWindow+1)
+	if start+rewindWindow > len(rows) {
+		start = max(0, len(rows)-rewindWindow)
 	}
-	lines := []string{styleAgentLabelFocused.Render("rewind — ↑/↓ to choose, enter to fork, esc to cancel")}
-	for i := start; i < len(items); i++ {
-		lines = append(lines, m.rewindRow(items[i], i == m.rw.cursor))
+	end := min(len(rows), start+rewindWindow)
+	seqWidth, kindWidth := 0, 0
+	for _, row := range rows[start:end] {
+		seqWidth = max(seqWidth, utf8.RuneCountInString(row.seqs))
+		kindWidth = max(kindWidth, utf8.RuneCountInString(row.kind))
+	}
+	lines := []string{
+		styleAgentLabelFocused.Render("rewind — ↑/↓ to choose, enter to discard this row and everything after it, esc to cancel"),
+		styleMuted.Render("Files, commands, and other external effects are not undone."),
+	}
+	for i := start; i < end; i++ {
+		row := rows[i]
+		marker := "  "
+		if i == m.rw.cursor {
+			marker = "> "
+		}
+		line := fmt.Sprintf("%s%-*s  %-*s  %s", marker, seqWidth, row.seqs, kindWidth, row.kind, rewindPreview(row.text))
+		switch {
+		case i == m.rw.cursor:
+			line = styleCursor.Render(line)
+		case row.selectable:
+			line = stylePrimary.Render(line)
+		default:
+			line = styleMuted.Render(line)
+		}
+		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func (m model) rewindRow(item rewindItem, focused bool) string {
-	marker := "  "
-	if focused {
-		marker = "> "
-	}
-	tag := "agent"
-	style := styleMuted
-	if item.role == llm.RoleSystem {
-		tag = "system"
-	}
-	if item.role == llm.RoleUser {
-		tag = "user"
-		style = stylePrimary
-	}
-	row := marker + rewindTimeHint(item.time) + tag + ": " + rewindPreview(item.text)
-	if focused {
-		return styleCursor.Render(row)
-	}
-	return style.Render(row)
 }
 
 func rewindTimeHint(t time.Time) string {
@@ -270,7 +409,12 @@ func rewindTimeHint(t time.Time) string {
 }
 
 func rewindPreview(text string) string {
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
+	if strings.HasPrefix(text, "<yah ") {
+		if _, body, ok := strings.Cut(text, ">"); ok {
+			text = html.UnescapeString(strings.TrimSuffix(body, "</yah>"))
+		}
+	}
+	text = strings.Join(strings.Fields(sanitizePreviewLine(text)), " ")
 	runes := []rune(text)
 	if len(runes) > rewindPreviewRunes {
 		return string(runes[:rewindPreviewRunes]) + "…"

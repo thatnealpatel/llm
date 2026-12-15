@@ -294,7 +294,7 @@ func TestToolBlockEditSummary(t *testing.T) {
 	}{
 		{
 			name:   "AdditionAndChange",
-			output: "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-old\n+new\n+added\n",
+			output: "applied 1 edits · +1 -0 ~1",
 			want: styleToolHead.Render("edit") +
 				styleToolHead.Render("(") +
 				styleToolDetail.Render("/tmp/x · ") +
@@ -305,7 +305,7 @@ func TestToolBlockEditSummary(t *testing.T) {
 		},
 		{
 			name:   "Deletion",
-			output: "--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-old\n",
+			output: "applied 1 edits · +0 -1 ~0",
 			want: styleToolHead.Render("edit") +
 				styleToolHead.Render("(") +
 				styleToolDetail.Render("/tmp/x · ") +

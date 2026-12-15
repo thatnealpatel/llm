@@ -137,22 +137,22 @@ func set() {
 func TestRunModuleReferences(t *testing.T) {
 	const modelPath = "patel.codes/llm/internal/model"
 	const vetPath = "patel.codes/llm/internal/vet/sub"
-	const yetPath = "patel.codes/llm/cmd/yet"
+	const rootPath = "patel.codes/llm/internal/vet"
 	prod := fixtureFile{"model/model.go", `package model
 
 type Config[T any] struct {
-	VetRead, YetRead T
-	VetWrite, YetWrite T
+	VetRead, RootRead T
+	VetWrite, RootWrite T
 	CrossRead, CrossWrite T
 	Duplicate T
 }
 func observe(c Config[int]) {
-	_ = c.VetWrite + c.YetWrite + c.CrossWrite + c.Duplicate
+	_ = c.VetWrite + c.RootWrite + c.CrossWrite + c.Duplicate
 }
 `}
 	test := fixtureFile{"model/model_test.go", `package model
 func set(c Config[int]) {
-	c.VetWrite, c.YetWrite, c.CrossRead, c.CrossWrite, c.Duplicate = 1, 1, 1, 1, 1
+	c.VetWrite, c.RootWrite, c.CrossRead, c.CrossWrite, c.Duplicate = 1, 1, 1, 1, 1
 }
 `}
 	// The package views have distinct field
@@ -174,18 +174,18 @@ func observe(c model.Config[int], a own) {
 `}, fixtureFile{"vet/use_test.go", `package sub
 import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) {
-	c.YetRead = 1
+	c.RootRead = 1
 	_ = own{Value: 1}
 }
 `})
-	yetPkg := checkPackage(t, testSet, yetPath, variantImports, fixtureFile{"yet/use.go", `package main
+	rootPkg := checkPackage(t, testSet, rootPath, variantImports, fixtureFile{"root/use.go", `package vet
 import "patel.codes/llm/internal/model"
 type own struct{ Value int }
 func observe(c model.Config[int], a own) {
-	_ = c.YetRead + a.Value
-	c.YetWrite = 1
+	_ = c.RootRead + a.Value
+	c.RootWrite = 1
 }
-`}, fixtureFile{"yet/use_test.go", `package main
+`}, fixtureFile{"root/use_test.go", `package vet
 import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) {
 	c.VetRead = 1
@@ -202,9 +202,9 @@ func observe(c model.Config[int]) {
 import "patel.codes/llm/internal/model"
 func set(c model.Config[int]) { c.Duplicate = 1 }
 `})
-	assertFindings(t, []*packages.Package{yetPkg, consumer, variant, vetPkg, normal},
+	assertFindings(t, []*packages.Package{rootPkg, consumer, variant, vetPkg, normal},
 		"model/model.go:4:2: Config.VetRead",
-		"model/model.go:4:11: Config.YetRead",
+		"model/model.go:4:11: Config.RootRead",
 		"model/model.go:6:2: Config.CrossRead",
 		"model/model.go:7:2: Config.Duplicate",
 	)

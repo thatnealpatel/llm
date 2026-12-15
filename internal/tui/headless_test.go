@@ -350,14 +350,12 @@ func newHeadlessChildAgent(t *testing.T, provider *headlessChildProvider, events
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := disk.CreateMain(session, store.RuntimeBaseline{
-		Inference: *testInference(nil),
-	})
+	journal, err := disk.CreateMain(session, *testRuntime(nil))
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
 	spawn := agent.SubagentTool(&agent.SubagentConfig{Store: disk})
-	model := testInference(nil).Model
+	model := testRuntime(nil).Inference.Model
 	model.ModelID = llm.ORDeepSeekV41Flash.ModelID
 	models, err := llm.NewRegistry(model.URI)
 	if err != nil {
@@ -367,7 +365,7 @@ func newHeadlessChildAgent(t *testing.T, provider *headlessChildProvider, events
 	a, err := agent.New(t.Context(), &agent.Params{
 		HTTPClient: server.Client(),
 		Dispatch:   childSelector{},
-		Inference:  testInference(&model),
+		Settings:   testRuntime(&model),
 		Models:     models,
 		Catalog:    stubCatalog(),
 		SessionID:  session,
@@ -585,10 +583,8 @@ func TestLiteralHeadlessToolRounds(t *testing.T) {
 					}
 				}))
 				httpClient := server.Client()
-				baseline := store.RuntimeBaseline{
-					Inference:    *testInference(nil),
-					PromptPolicy: store.PromptLiteral,
-				}
+				baseline := *testRuntime(nil)
+				baseline.PromptPolicy = store.PromptLiteral
 				baseline.Inference.SystemPrompt = text
 				baseline.Inference.Model.URI = server.URL
 				baseline.Inference.Model.ContextWindow = 32000
@@ -604,7 +600,7 @@ func TestLiteralHeadlessToolRounds(t *testing.T) {
 				events := NewEventSink()
 				configured := []tools.Tool{tools.ReadTool()}
 				a := newTestAgent(t, &agent.Params{
-					SessionID: id, Inference: &baseline.Inference, PromptPolicy: baseline.PromptPolicy,
+					SessionID: id, Settings: &baseline,
 					Runtime:    filepath.Dir(journal.Path()),
 					HTTPClient: httpClient, Catalog: stubCatalog(),
 					Persister: journal, Tools: configured, Sink: events.Publish,
@@ -627,7 +623,7 @@ func TestLiteralHeadlessToolRounds(t *testing.T) {
 				if got, want := len(replay.Messages), 6; got != want {
 					t.Errorf("paired history messages = %d, want %d", got, want)
 				}
-				if got, want := replay.Baseline.Inference.SystemPrompt, text; got != want {
+				if got, want := replay.Runtime.Inference.SystemPrompt, text; got != want {
 					t.Errorf("stored prompt = %q, want %q", got, want)
 				}
 			})

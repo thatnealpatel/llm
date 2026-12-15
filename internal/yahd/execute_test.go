@@ -156,8 +156,8 @@ func TestHealthWaitsForTargetVersionAndHealthyInfo(t *testing.T) {
 					requests int
 				)
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/info" {
-						t.Errorf("health path = %q, want /info", r.URL.Path)
+					if r.URL.Path != "/status" {
+						t.Errorf("health path = %q, want /status", r.URL.Path)
 					}
 					mu.Lock()
 					requests++

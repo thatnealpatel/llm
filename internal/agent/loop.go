@@ -606,8 +606,11 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 			}
 			treq := toolRequest{
 				AgentID: a.id,
-				Tool:    tc.Name,
-				Input:   tc.Input,
+				// Later calls in this batch may depend on the command
+				// finishing.
+				allowPromotion: a.id == "" && tcIdx == len(resp.ToolCalls)-1,
+				Tool:           tc.Name,
+				Input:          tc.Input,
 			}
 			if isMutationTool(tc.Name) {
 				treq.MutModel = t.input.model.ModelID

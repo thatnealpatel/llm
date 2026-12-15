@@ -181,14 +181,14 @@ func (w *clWatcher) poll(ctx context.Context) {
 }
 
 func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
-	seen := w.nonMerged[cl.Number]
+	merged := cl.Status == "MERGED" && w.nonMerged[cl.Number]
 	if cl.Status == "MERGED" {
 		// Consume the transition before
 		// attempting mutations: a failed
 		// response does not establish whether
 		// GitHub applied them.
 		delete(w.nonMerged, cl.Number)
-		if seen {
+		if merged {
 			select {
 			case w.merges <- cl:
 			default:
@@ -199,7 +199,7 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 		w.nonMerged[cl.Number] = true
 	}
 	state := w.comments[cl.Number]
-	if state != nil && state.updated == cl.Updated {
+	if !merged && state != nil && state.updated == cl.Updated {
 		return
 	}
 	var comments map[string][]clComment
@@ -224,7 +224,7 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 			}
 		}
 	}
-	if !newComments {
+	if !merged && !newComments {
 		return
 	}
 	uuid, err := clSession(comments)
@@ -232,8 +232,15 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 		w.logger.Error("get CL session marker", "cl", cl.Number, "err", err)
 		return
 	}
-	if err := w.announce(ctx, uuid, fmt.Sprintf("MAINTAINER left comments for you to address on CL %d", cl.Number)); err != nil {
-		w.logger.Error("announce CL comments", "cl", cl.Number, "err", err)
+	if newComments {
+		if err := w.announce(ctx, uuid, fmt.Sprintf("MAINTAINER left comments for you to address on CL %d", cl.Number)); err != nil {
+			w.logger.Error("announce CL comments", "cl", cl.Number, "err", err)
+		}
+	}
+	if merged {
+		if err := w.announce(ctx, uuid, fmt.Sprintf("MAINTAINER merged CL %d; list any other outstanding work you have that may not be merged for MAINTAINER attention.", cl.Number)); err != nil {
+			w.logger.Error("announce CL merge", "cl", cl.Number, "err", err)
+		}
 	}
 }
 

@@ -227,16 +227,16 @@ func TestParseStreamFailed(t *testing.T) {
 	}
 	_, _, err := collect(t, frames)
 	if err == nil {
-		t.Fatalf("parseStream: got nil error, want streamError")
+		t.Fatalf("parseStream: got nil error, want StreamError")
 	}
-	var se *streamError
+	var se *StreamError
 	if !errors.As(err, &se) {
-		t.Fatalf("error type: got %T, want *streamError", err)
+		t.Fatalf("error type: got %T, want *StreamError", err)
 	}
 	if se.Code != "rate_limit_exceeded" || se.PlanType != "plus" || se.ResetsAt != 1712345678 {
 		t.Errorf("stream error: got %+v, want rate_limit_exceeded/plus/1712345678", se)
 	}
-	if got := se.Error(); !strings.Contains(got, "resets_at 1712345678") { //yah:exempt errprose: Reset timestamp visibility is checked separately from typed error fields.
+	if got := se.Error(); !strings.Contains(got, "resets_at 1712345678") {
 		t.Errorf("error text %q, want it to carry resets_at for Cd4", got)
 	}
 	if got, want := se.Fields, []string{"code", "message", "plan_type", "resets_at"}; !slices.Equal(got, want) {
@@ -295,9 +295,9 @@ func TestParseStreamErrors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, _, err := collect(t, []string{test.frame})
-			var streamErr *streamError
+			var streamErr *StreamError
 			if !errors.As(err, &streamErr) {
-				t.Fatalf("error type = %T, want *streamError", err)
+				t.Fatalf("error type = %T, want *StreamError", err)
 			}
 			if got := streamErr.Code; got != test.wantCode {
 				t.Errorf("code = %q, want %q", got, test.wantCode)
@@ -385,8 +385,8 @@ func TestIsCyberPolicy(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"Exact", &streamError{Code: "cyber_policy"}, true},
-		{"MessageOnly", &streamError{Message: "cyber_policy"}, false},
+		{"Exact", &StreamError{Code: "cyber_policy"}, true},
+		{"MessageOnly", &StreamError{Message: "cyber_policy"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := IsCyberPolicy(tc.err); got != tc.want {

@@ -3,6 +3,8 @@ package cortex
 import (
 	_ "embed"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"text/template"
 
@@ -17,18 +19,28 @@ var (
 )
 
 type harnessContextData struct {
-	Directory string
-	ToolRoot  string
-	Location  yfs.ProjectLocation
+	SessionDir     string
+	ToolDir        string
+	YFSEnrolled    bool
+	GerritProject  string
+	ProjectDir     string
+	InWorkspace    bool
+	ShowLeanBuilds bool
 }
 
-// HarnessContext renders the session and tool directories and local YFS
-// guidance.
-func HarnessContext(directory, toolRoot string, location yfs.ProjectLocation) (string, error) {
+// HarnessContext renders the agent's initial directories and project guidance.
+func HarnessContext(sessionDir, toolDir string, location yfs.ProjectLocation, main bool) (string, error) {
 	data := harnessContextData{
-		Directory: directory,
-		ToolRoot:  toolRoot,
-		Location:  location,
+		SessionDir:    sessionDir,
+		ToolDir:       toolDir,
+		YFSEnrolled:   location.Enrolled,
+		GerritProject: location.GerritProject,
+		ProjectDir:    location.Directory,
+		InWorkspace:   location.Workspace,
+	}
+	if main && toolDir != "" {
+		info, err := os.Stat(filepath.Join(toolDir, "lean-toolchain"))
+		data.ShowLeanBuilds = err == nil && info.Mode().IsRegular()
 	}
 	var out strings.Builder
 	if err := initialContextTmpl.Execute(&out, data); err != nil {

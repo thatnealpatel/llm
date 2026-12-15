@@ -48,28 +48,21 @@ func NewYetworkServer(
 		return nil, fmt.Errorf("resolve tailscale address: %w", err)
 	}
 	s := newYetworkServer(host, terminate, errorLog)
-	installInfo(s.UntrustedMux, health)
+	installStatus(s.UntrustedMux, health)
 	return s, nil
 }
 
-func installInfo(mux *http.ServeMux, health func() map[string]string) {
-	mux.HandleFunc("GET /info", func(w http.ResponseWriter, _ *http.Request) {
+func installStatus(mux *http.ServeMux, health func() map[string]string) {
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		info := ServerInfo{Version: security.BuildVersion(), Health: health()}
 		utilization, err := machine.Snapshot()
 		if err != nil {
 			http.Error(w, "read system utilization", http.StatusInternalServerError)
 			return
 		}
+		info.Util = utilization
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.MarshalWrite(w, ServerInfo{
-			Version: security.BuildVersion(),
-			Health:  health(),
-			Util: map[string]string{
-				"cpu":   fmt.Sprintf("%.1f%%", utilization.CPUUtil),
-				"cores": fmt.Sprintf("%d", utilization.Cores),
-				"mem":   fmt.Sprintf("%.1fG", utilization.MemUsedGB),
-				"disk":  fmt.Sprintf("%.1fG", utilization.DiskUsedGiB),
-			},
-		}); err != nil {
+		if err := json.MarshalWrite(w, info); err != nil {
 			http.Error(w, "encode server info", http.StatusInternalServerError)
 		}
 	})
@@ -95,9 +88,9 @@ func newYetworkServer(host netip.Addr, terminate func(), errorLog *log.Logger) *
 // ServerInfo describes a service and the
 // machine running it.
 type ServerInfo struct {
-	Version string            `json:"version"`
-	Health  map[string]string `json:"health"`
-	Util    map[string]string `json:"util"`
+	Version string              `json:"version"`
+	Health  map[string]string   `json:"health"`
+	Util    machine.Utilization `json:"util"`
 }
 
 // GuardUntrusted requires a named tailnet peer on the
@@ -118,7 +111,7 @@ func (s *YetworkServer) GuardUntrusted(peers *local.Client) {
 }
 
 // UntrustedHandler returns the handler the untrusted listener serves.
-func (s *YetworkServer) UntrustedHandler() http.Handler { return s.untrusted.Handler } //yah:exempt testonly: Tests reach the gated untrusted routes without binding the fixed ports.
+func (s *YetworkServer) UntrustedHandler() http.Handler { return s.untrusted.Handler }
 
 type peerFQDNKey struct{}
 

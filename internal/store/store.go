@@ -188,15 +188,6 @@ type NudgeEmission struct {
 	Provenance *llm.Provenance `json:"provenance,omitzero"`
 }
 
-type RuntimeBaseline struct {
-	SystemProfile      string             `json:"-"`
-	PromptPolicy       PromptPolicy       `json:"prompt_policy,omitempty"`
-	ForkSpeed          llm.SpeedMode      `json:"-"`
-	ForkSpeedRecursive bool               `json:"-"`
-	Inference          InferenceSettings  `json:"inference"`
-	Curator            *InferenceSettings `json:"curator"`
-}
-
 // ClaudeDispatch records a worker's
 // instructions and launch identity.
 // ArchiveDirectory is the intended
@@ -269,39 +260,80 @@ type Header struct {
 type RecordType string
 
 const (
-	RecordForkRuntime       RecordType = "fork_runtime"
-	RecordForkSpeed         RecordType = "fork_speed"
-	RecordRuntimeBaseline   RecordType = "runtime_baseline"
-	RecordDispatchBaseline  RecordType = "dispatch_baseline"
-	RecordDispatchResume    RecordType = "dispatch_resume"
-	RecordMessage           RecordType = "message"
-	RecordModelResolved     RecordType = "model_resolved"
-	RecordEffort            RecordType = "effort"
-	RecordThinkingBudget    RecordType = "thinking_budget"
-	RecordSystemPrompt      RecordType = "system_prompt"
-	RecordDiagnostic        RecordType = "diagnostic"
-	RecordDispatchTerminal  RecordType = "dispatch_terminal"
-	RecordClaudeRun         RecordType = "claude_run"
-	RecordCompactionSetting RecordType = "compaction_setting"
-	RecordCompactionStart   RecordType = "context_compaction_start"
-	RecordCompactionEnd     RecordType = "context_compaction_end"
+	RecordRuntime          RecordType = "runtime"
+	RecordDispatchBaseline RecordType = "dispatch_baseline"
+	RecordDispatchResume   RecordType = "dispatch_resume"
+	RecordMessage          RecordType = "message"
+	RecordDiagnostic       RecordType = "diagnostic"
+	RecordDispatchTerminal RecordType = "dispatch_terminal"
+	RecordClaudeRun        RecordType = "claude_run"
+	RecordCompactionStart  RecordType = "context_compaction_start"
+	RecordCompactionEnd    RecordType = "context_compaction_end"
+	RecordRewind           RecordType = "rewind"
 )
 
-type ForkRuntime struct {
-	Announcement       string            `json:"announcement,omitempty"`
+// Runtime is every setting that can
+// apply to a main session turn. A
+// journal records it in full at creation
+// and after each change; the last active
+// record at or before a cut is the
+// configuration effective there.
+type Runtime struct {
+	Inference          InferenceSettings `json:"inference"`
 	SystemProfile      string            `json:"system_profile,omitempty"`
 	PromptPolicy       PromptPolicy      `json:"prompt_policy,omitempty"`
-	Inference          InferenceSettings `json:"inference"`
-	CompactionOverride *int              `json:"compaction,omitempty"`
 	Speed              llm.SpeedMode     `json:"speed"`
 	SpeedRecursive     bool              `json:"speed_recursive,omitzero"`
+	CompactionOverride *int              `json:"compaction,omitempty"`
+}
+
+func (r *Runtime) String() string {
+	text := fmt.Sprintf("%s effort=%s budget=%d speed=%s", r.Inference.Model.ModelID, r.Inference.Effort, r.Inference.ThinkingBudget, r.Speed)
+	if r.SpeedRecursive {
+		text += " recursive"
+	}
+	if r.CompactionOverride != nil {
+		text += fmt.Sprintf(" autocompact=%d", *r.CompactionOverride)
+	}
+	return text
+}
+
+func (r *Runtime) UnmarshalJSON(data []byte) error {
+	fields, err := objectFields(data)
+	if err != nil {
+		return invalidf("runtime: %v", err)
+	}
+	if err := requireFields(fields, "inference", "speed"); err != nil {
+		return err
+	}
+	if err := rejectNullFields(fields, "system_profile", "compaction"); err != nil {
+		return err
+	}
+	type plain Runtime
+	var value plain
+	if err := strictDecode(data, &value); err != nil {
+		return err
+	}
+	*r = Runtime(value)
+	return r.Validate()
+}
+
+func (r *Runtime) Validate() error {
+	if err := r.Inference.Validate(); err != nil {
+		return err
+	}
+	if !utf8.ValidString(r.SystemProfile) {
+		return invalidf("system profile is invalid")
+	}
+	if err := r.PromptPolicy.validate(); err != nil {
+		return err
+	}
+	_, err := r.Speed.ServiceTier()
+	return err
 }
 
 type Record struct {
-	SystemProfile      string
-	ForkRuntime        *ForkRuntime
-	ForkSpeedRecursive bool
-	ForkSpeed          llm.SpeedMode
+	Runtime            *Runtime
 	Seq                uint64
 	Type               RecordType
 	Role               llm.Role
@@ -310,23 +342,17 @@ type Record struct {
 	Reasoning          string
 	Provenance         *llm.Provenance
 	Timestamp          time.Time
-	Model              *llm.Model
-	SystemPrompt       string
 	Announcement       string
-	PromptPolicy       PromptPolicy
-	Effort             llm.Effort
-	ThinkingBudget     int
 	NudgeEmission      *NudgeEmission
 	Name               string
 	Data               jsontext.Value
-	Baseline           *RuntimeBaseline
 	DispatchBaseline   *DispatchBaseline
 	ClaudeRun          *ClaudeRun
 	Terminal           *DispatchTerminal
 	Curator            *InferenceSettings
 	CompactionMessages int
-	Compaction         int
 	CompactThroughSeq  uint64
+	RewindThrough      uint64
 	Raw                []byte
 }
 
@@ -340,18 +366,35 @@ type MessageRecord struct {
 	NudgeEmission *NudgeEmission
 }
 
-type UserRow struct {
-	Seq, Boundary uint64
-}
-
+// Replay is the active history of a main
+// journal. Records abandoned by a rewind
+// are omitted; rewind records remain.
+// RewindCuts lists the sequences a rewind
+// may keep history through, in order.
 type Replay struct {
 	Origin     *Origin
-	Baseline   *RuntimeBaseline
+	Runtime    *Runtime
 	Terminal   *DispatchTerminal
 	Records    []Record
 	Messages   []MessageRecord
 	RewindCuts []uint64
-	UserRows   []UserRow
+}
+
+// RewindTargets()[i] is the first entry
+// discarded when keeping history through
+// RewindCuts[i]. The last cut has no
+// successor.
+func (r *Replay) RewindTargets() []uint64 {
+	var targets []uint64
+	cuts := r.RewindCuts
+	for i := 1; i < len(r.Records) && len(cuts) > 1; i++ {
+		record := &r.Records[i]
+		if record.Type != RecordRewind && record.Seq > cuts[0] {
+			targets = append(targets, record.Seq)
+			cuts = cuts[1:]
+		}
+	}
+	return targets
 }
 
 type DispatchReplay struct {
@@ -383,11 +426,11 @@ func NewStore(root string) (*Store, error) {
 }
 func (s *Store) Root() string { return s.root }
 
-func (s *Store) CreateMain(session string, baseline RuntimeBaseline) (*Journal, error) {
+func (s *Store) CreateMain(session string, runtime Runtime) (*Journal, error) {
 	if err := ValidateSessionID(session); err != nil {
 		return nil, err
 	}
-	if err := validateRuntimeBaseline(&baseline); err != nil {
+	if err := runtime.Validate(); err != nil {
 		return nil, err
 	}
 	hostname, err := os.Hostname()
@@ -403,9 +446,9 @@ func (s *Store) CreateMain(session string, baseline RuntimeBaseline) (*Journal, 
 		return nil, err
 	}
 	line, err := encodeRecord(Record{
-		Seq:      1,
-		Type:     RecordRuntimeBaseline,
-		Baseline: &baseline,
+		Seq:     1,
+		Type:    RecordRuntime,
+		Runtime: &runtime,
 	})
 	if err != nil {
 		return nil, err
@@ -824,10 +867,7 @@ func dispatchIDFromBasename(name string) (string, bool) {
 type Persister interface {
 	CommitMessage(m MessageInput) (*ContextSnapshot, error)
 	CommitAssistantToolUnit(assistant MessageInput, tools ...MessageInput) (*ContextSnapshot, error)
-	AppendModelResolved(model llm.Model, systemPrompt string) error
-	AppendEffort(effort llm.Effort) error
-	AppendThinkingBudget(budget int) error
-	CommitSystemPrompt(prompt, systemProfile, announcement string) (*ContextSnapshot, error)
+	CommitRuntime(runtime *Runtime, announcement string) (*ContextSnapshot, error)
 	AppendDiagnostic(name string, data jsontext.Value) error
 }
 
@@ -904,10 +944,7 @@ func (j *Journal) SnapshotContext() (*ContextSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ContextSnapshot{
-		Projection:         p.projection,
-		CompactionOverride: p.compactionOverride,
-	}, nil
+	return &ContextSnapshot{Projection: p.projection}, nil
 }
 
 func (j *Journal) BeginContextCompaction(compactThroughSeq uint64) (*ContextSnapshot, error) {
@@ -929,9 +966,8 @@ func (j *Journal) BeginContextCompaction(compactThroughSeq uint64) (*ContextSnap
 		return nil, err
 	}
 	return &ContextSnapshot{
-		StartSeq:           head.NextSeq - 1,
-		Projection:         source,
-		CompactionOverride: p.compactionOverride,
+		StartSeq:   head.NextSeq - 1,
+		Projection: source,
 	}, nil
 }
 
@@ -958,6 +994,8 @@ func (j *Journal) EndContextCompaction(startSeq uint64, curator InferenceSetting
 	return snapshot, err
 }
 
+// Records returns the active records. The
+// journal file keeps records a rewind abandoned.
 func (j *Journal) Records() ([]Record, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -965,7 +1003,7 @@ func (j *Journal) Records() ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.Clone(p.records), nil
+	return p.activeRecords(), nil
 }
 
 func (j *Journal) Append(records ...Record) error {
@@ -1112,46 +1150,11 @@ func (j *Journal) appendRecordsLocked(p parsedJournal, resume bool, records ...R
 		return JournalHead{}, nil, j.poisoned
 	}
 	projected.projection.JournalPath = j.Path()
-	return JournalHead{NextSeq: uint64(len(candidate) + 1)}, &ContextSnapshot{
-		Projection:         projected.projection,
-		CompactionOverride: projected.compactionOverride,
-	}, nil
+	return JournalHead{NextSeq: uint64(len(candidate) + 1)}, &ContextSnapshot{Projection: projected.projection}, nil
 }
 func validateRecord(r Record, scope JournalScope) error {
-	if r.Announcement != "" && r.Type != RecordSystemPrompt {
-		return invalidf("announcement requires system prompt transition")
-	}
-	if r.PromptPolicy != "" && r.Type != RecordSystemPrompt {
-		return invalidf("prompt policy requires system prompt transition")
-	}
-	if r.SystemProfile != "" && r.Type != RecordSystemPrompt {
-		return invalidf("system profile requires system prompt transition")
-	}
-	switch r.Type {
-	case RecordForkRuntime:
-		if scope != ScopeMain || r.ForkRuntime == nil {
-			return invalidf("invalid fork runtime")
-		}
-		if !utf8.ValidString(r.ForkRuntime.Announcement) {
-			return invalidf("announcement is invalid")
-		}
-		if !utf8.ValidString(r.ForkRuntime.SystemProfile) {
-			return invalidf("system profile is invalid")
-		}
-		if err := r.ForkRuntime.PromptPolicy.validate(); err != nil {
-			return err
-		}
-		if err := r.ForkRuntime.Inference.Validate(); err != nil {
-			return err
-		}
-		_, err := r.ForkRuntime.Speed.ServiceTier()
-		return err
-	case RecordForkSpeed:
-		if scope != ScopeMain {
-			return invalidf("invalid fork speed scope")
-		}
-		_, err := r.ForkSpeed.ServiceTier()
-		return err
+	if r.Announcement != "" && r.Type != RecordRuntime {
+		return invalidf("announcement requires runtime record")
 	}
 
 	if scope == ScopeDispatch {
@@ -1201,47 +1204,24 @@ func validateRecord(r Record, scope JournalScope) error {
 			return invalidf("outer provenance requires assistant role")
 		}
 		return validateMessageRecord(r)
-	case RecordModelResolved:
-		if r.Model == nil {
-			return invalidf("model is missing")
+	case RecordRuntime:
+		if r.Runtime == nil {
+			return invalidf("runtime is missing")
 		}
-		if err := r.Model.Validate(); err != nil {
-			return invalidf("model: %v", err)
-		}
-		if !utf8.ValidString(r.SystemPrompt) || strings.IndexByte(r.SystemPrompt, 0) >= 0 {
-			return invalidf("system prompt is invalid")
-		}
-	case RecordEffort:
-		if !r.Effort.Valid() {
-			return invalidf("effort is invalid")
-		}
-	case RecordThinkingBudget:
-		if !llm.ValidThinkingBudget(r.ThinkingBudget) {
-			return invalidf("thinking budget is invalid")
-		}
-	case RecordSystemPrompt:
 		if !utf8.ValidString(r.Announcement) {
 			return invalidf("announcement is invalid")
 		}
-		if !utf8.ValidString(r.SystemProfile) {
-			return invalidf("system profile is invalid")
-		}
-		if err := r.PromptPolicy.validate(); err != nil {
-			return err
-		}
-		if !utf8.ValidString(r.SystemPrompt) || strings.IndexByte(r.SystemPrompt, 0) >= 0 {
-			return invalidf("system prompt is invalid")
-		}
+		return r.Runtime.Validate()
 	case RecordDiagnostic:
 		if r.Name == "" || !r.Data.IsValid() {
 			return invalidf("diagnostic is invalid")
 		}
-	case RecordCompactionSetting:
-		return nil
 	case RecordCompactionStart:
 		return nil
 	case RecordCompactionEnd:
 		return validateCompactionEnd(r)
+	case RecordRewind:
+		return nil
 	default:
 		return invalidf("record type %q is not main-valid", r.Type)
 	}
@@ -1297,12 +1277,6 @@ func messageRecords(now time.Time, messages ...MessageInput) []Record {
 	return records
 }
 
-func (j *Journal) AppendCompactionSetting(setting int) error {
-	if j.scope == ScopeDispatch {
-		return invalidf("compaction setting is main-only")
-	}
-	return j.Append(Record{Type: RecordCompactionSetting, Compaction: setting})
-}
 func (j *Journal) AppendDispatchTerminal(terminal DispatchTerminal) error {
 	if j.scope != ScopeDispatch {
 		return invalidf("terminal is dispatch-only")
@@ -1313,41 +1287,29 @@ func (j *Journal) AppendDispatchTerminal(terminal DispatchTerminal) error {
 		Timestamp: time.Now().UTC(),
 	})
 }
-func (j *Journal) AppendModelResolved(model llm.Model, systemPrompt string) error {
-	return j.Append(Record{
-		Type:         RecordModelResolved,
-		Model:        &model,
-		SystemPrompt: systemPrompt,
-	})
-}
-func (j *Journal) AppendEffort(e llm.Effort) error {
-	return j.Append(Record{Type: RecordEffort, Effort: e})
-}
-func (j *Journal) AppendThinkingBudget(n int) error {
-	return j.Append(Record{Type: RecordThinkingBudget, ThinkingBudget: n})
-}
-func (j *Journal) CommitSystemPrompt(prompt, systemProfile, announcement string) (*ContextSnapshot, error) {
+
+// CommitRuntime commits runtime in full as one rewindable record. A non-empty
+// announcement joins the transcript.
+func (j *Journal) CommitRuntime(runtime *Runtime, announcement string) (*ContextSnapshot, error) {
 	return j.commit(Record{
-		Type:          RecordSystemPrompt,
-		SystemPrompt:  prompt,
-		SystemProfile: systemProfile,
-		Announcement:  announcement,
+		Type:         RecordRuntime,
+		Runtime:      runtime,
+		Announcement: announcement,
 	})
 }
 
-func (j *Journal) AppendSystemPromptPolicy(prompt string, policy PromptPolicy) error {
-	return j.Append(Record{
-		Type:         RecordSystemPrompt,
-		SystemPrompt: prompt,
-		PromptPolicy: policy,
-	})
-}
 func (j *Journal) AppendDiagnostic(name string, data jsontext.Value) error {
 	return j.Append(Record{
 		Type: RecordDiagnostic,
 		Name: name,
 		Data: bytes.Clone(data),
 	})
+}
+
+// Rewind keeps active history through a complete
+// journal boundary.
+func (j *Journal) Rewind(through uint64) error {
+	return j.Append(Record{Type: RecordRewind, RewindThrough: through})
 }
 
 func Open(root, session string) (*Journal, error) {
@@ -1371,17 +1333,16 @@ func parseJournal(path string, scope JournalScope, owner string, expectedSession
 }
 
 type parsedJournal struct {
-	header             Header
-	records            []Record
-	boundaries         []uint64
-	pendingStart       uint64
-	compactionOverride *int
-	projection         ContextProjection
-	runtime            *RuntimeBaseline
-	dispatch           *DispatchBaseline
-	effective          *DispatchBaseline
-	terminal           *DispatchTerminal
-	err                error
+	header       Header
+	records      []Record
+	boundaries   []uint64
+	cuts         []uint64
+	pendingStart uint64
+	projection   ContextProjection
+	dispatch     *DispatchBaseline
+	effective    *DispatchBaseline
+	terminal     *DispatchTerminal
+	err          error
 }
 
 func parseJournalBytes(data []byte, scope JournalScope, owner string, expectedSession ...string) (parsedJournal, error) {
@@ -1409,7 +1370,7 @@ func parseJournalBytes(data []byte, scope JournalScope, owner string, expectedSe
 		if err != nil {
 			return parsedJournal{}, err
 		}
-		if r.Type != RecordRuntimeBaseline && r.Type != RecordDispatchBaseline && r.Type != RecordDispatchResume {
+		if r.Type != RecordDispatchBaseline && r.Type != RecordDispatchResume {
 			if err := validateRecord(r, scope); err != nil {
 				return parsedJournal{}, err
 			}
@@ -1426,7 +1387,7 @@ func project(h Header, records []Record, scope JournalScope, owner string, expec
 	if len(records) == 0 {
 		return parsedJournal{}, ErrMissingBaseline
 	}
-	if scope != ScopeDispatch && (records[0].Type != RecordRuntimeBaseline || records[0].Baseline == nil) {
+	if scope != ScopeDispatch && (records[0].Type != RecordRuntime || records[0].Runtime == nil) {
 		return parsedJournal{}, ErrMissingBaseline
 	}
 	if scope == ScopeDispatch && (records[0].Type != RecordDispatchBaseline || records[0].DispatchBaseline == nil) {
@@ -1438,16 +1399,11 @@ func project(h Header, records []Record, scope JournalScope, owner string, expec
 		}
 	}
 	p := parsedJournal{
-		header:     h,
-		records:    records,
-		boundaries: []uint64{1},
+		header:  h,
+		records: records,
 	}
 	if scope != ScopeDispatch {
-		p.runtime = records[0].Baseline
-		if err := validateRuntimeBaseline(p.runtime); err != nil {
-			return parsedJournal{}, err
-		}
-		q := projectMessages(p, 1, scope)
+		q := projectMessages(p, 0, scope)
 		if q.err != nil {
 			return parsedJournal{}, q.err
 		}
@@ -1482,7 +1438,7 @@ func project(h Header, records []Record, scope JournalScope, owner string, expec
 		return parsedJournal{}, invalidf("initial prompt is blank or invalid UTF-8")
 	}
 	p.effective = p.dispatch
-	p.boundaries = append(p.boundaries, 2)
+	p.boundaries = []uint64{1, 2}
 	q := projectMessages(p, 2, scope)
 	if q.err != nil {
 		return parsedJournal{}, q.err
@@ -1493,7 +1449,28 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 	pending := []string(nil)
 	terminalSeen := false
 	continuationRequired := false
-	compactThroughSeq := uint64(0)
+	// Only rewind targets need a saved
+	// projection. Ordinary journals retain
+	// no intermediate context, even across
+	// compactions.
+	targets := make(map[uint64]ContextSnapshot)
+	for i := range p.records {
+		if r := &p.records[i]; r.Type == RecordRewind {
+			targets[r.RewindThrough] = ContextSnapshot{}
+		}
+	}
+	boundary := func(seq uint64) {
+		p.boundaries = append(p.boundaries, seq)
+		if scope == ScopeMain {
+			p.cuts = append(p.cuts, seq)
+			if _, ok := targets[seq]; ok {
+				targets[seq] = ContextSnapshot{
+					StartSeq:   p.pendingStart,
+					Projection: p.projection,
+				}
+			}
+		}
+	}
 	if scope == ScopeDispatch {
 		p.projection.Suffix = []MessageRecord{messageRecord(p.records[1])}
 	}
@@ -1533,7 +1510,7 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			pending = pending[1:]
 			if len(pending) == 0 {
 				pending = nil
-				p.boundaries = append(p.boundaries, r.Seq)
+				boundary(r.Seq)
 			}
 			continue
 		}
@@ -1541,12 +1518,13 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			return invalidProject(p, fmt.Errorf("%w: record after terminal", ErrInvalid))
 		}
 		switch r.Type {
-		case RecordForkRuntime:
-			p.compactionOverride = r.ForkRuntime.CompactionOverride
+		case RecordRuntime:
+			if scope == ScopeDispatch {
+				return invalidProject(p, invalidf("runtime is main-only"))
+			}
 			if message, ok := transcriptMessage(r); ok {
 				p.projection.Suffix = append(p.projection.Suffix, message)
 			}
-			p.boundaries = append(p.boundaries, r.Seq)
 		case RecordMessage:
 			if _, err := decodeMessage(r.Msg, r.Role); err != nil {
 				return invalidProject(p, err)
@@ -1562,11 +1540,8 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 				}
 				if len(ids) > 0 {
 					pending = ids
-				} else {
-					p.boundaries = append(p.boundaries, r.Seq)
+					continue
 				}
-			} else {
-				p.boundaries = append(p.boundaries, r.Seq)
 			}
 		case RecordClaudeRun:
 			if scope != ScopeDispatch || p.effective.Claude == nil {
@@ -1575,7 +1550,6 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			if err := validateRecord(r, scope); err != nil {
 				return invalidProject(p, err)
 			}
-			p.boundaries = append(p.boundaries, r.Seq)
 		case RecordDispatchResume:
 			if scope != ScopeDispatch || r.DispatchBaseline == nil || !terminalSeen {
 				return invalidProject(p, invalidf("dispatch resume has no terminated prior epoch"))
@@ -1595,36 +1569,14 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			p.effective = r.DispatchBaseline
 			p.terminal = nil
 			p.pendingStart = 0
-			compactThroughSeq = 0
 			terminalSeen = false
 			continuationRequired = true
-		case RecordSystemPrompt:
-			if scope == ScopeDispatch {
-				return invalidProject(p, invalidf("system prompt transition is main-only"))
-			}
-			if message, ok := transcriptMessage(r); ok {
-				p.projection.Suffix = append(p.projection.Suffix, message)
-			}
-			p.boundaries = append(p.boundaries, r.Seq)
-		case RecordModelResolved:
-			if scope == ScopeDispatch {
-				return invalidProject(p, invalidf("model selection is main-only"))
-			}
-			p.compactionOverride = nil
-			p.boundaries = append(p.boundaries, r.Seq)
-		case RecordCompactionSetting:
-			if scope == ScopeDispatch {
-				return invalidProject(p, invalidf("compaction setting is main-only"))
-			}
-			p.compactionOverride = new(r.Compaction)
-			p.boundaries = append(p.boundaries, r.Seq)
+			continue
 		case RecordCompactionStart:
 			if scope == ScopeDispatch && p.effective.Claude != nil {
 				return invalidProject(p, invalidf("Claude dispatch does not support harness compaction"))
 			}
 			p.pendingStart = r.Seq
-			compactThroughSeq = r.CompactThroughSeq
-			p.boundaries = append(p.boundaries, r.Seq)
 		case RecordCompactionEnd:
 			if p.pendingStart == 0 {
 				return invalidProject(p, invalidf("compaction end has no current start"))
@@ -1633,7 +1585,8 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 				return invalidProject(p, invalidf("compaction end does not follow its messages"))
 			}
 			seed := len(p.projection.Suffix) - r.CompactionMessages
-			retained, ok := retainedSuffix(p.projection.Suffix[:seed], compactThroughSeq)
+			start := p.records[p.pendingStart-1]
+			retained, ok := retainedSuffix(p.projection.Suffix[:seed], start.CompactThroughSeq)
 			if !ok {
 				return invalidProject(p, invalidf("compact_through_seq is not in context"))
 			}
@@ -1644,8 +1597,21 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			p.projection.EndSeq = r.Seq
 			p.projection.Suffix = slices.Concat(p.projection.Suffix[seed:], retained)
 			p.pendingStart = 0
-			compactThroughSeq = 0
+			// The messages and end commit atomically.
+			first, _ := slices.BinarySearch(p.cuts, r.Seq-uint64(r.CompactionMessages))
+			p.cuts = p.cuts[:first]
+		case RecordRewind:
+			c, ok := slices.BinarySearch(p.cuts, r.RewindThrough)
+			if !ok {
+				return invalidProject(p, fmt.Errorf("%w: rewind through %d", ErrBoundary, r.RewindThrough))
+			}
+			p.cuts = p.cuts[:c+1]
+			snapshot := targets[r.RewindThrough]
+			p.pendingStart = snapshot.StartSeq
+			p.projection = snapshot.Projection
+			p.projection.Suffix = slices.Clip(p.projection.Suffix)
 			p.boundaries = append(p.boundaries, r.Seq)
+			continue
 		case RecordDispatchTerminal:
 			if scope != ScopeDispatch || r.Terminal == nil {
 				return invalidProject(p, invalidf("invalid terminal"))
@@ -1676,13 +1642,12 @@ func projectMessages(p parsedJournal, start int, scope JournalScope) parsedJourn
 			}
 			p.terminal = r.Terminal
 			terminalSeen = true
-			p.boundaries = append(p.boundaries, r.Seq)
 		default:
 			if scope == ScopeDispatch && r.Type != RecordDiagnostic {
 				return invalidProject(p, invalidf("record type %q is not dispatch-valid", r.Type))
 			}
-			p.boundaries = append(p.boundaries, r.Seq)
 		}
+		boundary(r.Seq)
 	}
 	if continuationRequired {
 		return invalidProject(p, invalidf("dispatch resume is missing continuation"))
@@ -1696,26 +1661,41 @@ func invalidProject(p parsedJournal, err error) parsedJournal {
 	p.err = err
 	return p
 }
+
+func (p parsedJournal) activeRecords() []Record {
+	first := slices.IndexFunc(p.records, func(r Record) bool { return r.Type == RecordRewind })
+	if first < 0 {
+		return p.records
+	}
+	active := make([]Record, first, len(p.records))
+	copy(active, p.records[:first])
+	for _, r := range p.records[first:] {
+		if r.Type == RecordRewind {
+			for active[len(active)-1].Seq > r.RewindThrough {
+				active = active[:len(active)-1]
+			}
+		}
+		active = append(active, r)
+	}
+	return active
+}
+
 func (p parsedJournal) replay() *Replay {
 	r := &Replay{
 		Origin:     p.header.Origin,
-		Baseline:   p.runtime,
 		Terminal:   p.terminal,
-		Records:    p.records,
-		RewindCuts: p.boundaries,
+		Records:    p.activeRecords(),
+		RewindCuts: p.cuts,
 	}
-	for _, x := range p.records {
+	for _, x := range slices.Backward(r.Records) {
+		if x.Type == RecordRuntime {
+			r.Runtime = x.Runtime
+			break
+		}
+	}
+	for _, x := range r.Records {
 		if message, ok := transcriptMessage(x); ok {
 			r.Messages = append(r.Messages, message)
-			if x.Role == llm.RoleUser {
-				b := r.RewindCuts[0]
-				for _, v := range r.RewindCuts {
-					if v < x.Seq {
-						b = v
-					}
-				}
-				r.UserRows = append(r.UserRows, UserRow{Seq: x.Seq, Boundary: b})
-			}
 		}
 	}
 	return r
@@ -1809,51 +1789,22 @@ func decodeRecord(line []byte) (Record, error) {
 	}
 	r := Record{Seq: seq, Type: typ}
 	switch r.Type {
-	case RecordForkRuntime, RecordForkSpeed:
-		field := "runtime"
-		if r.Type == RecordForkSpeed {
-			field = "speed"
-		}
-		if err := exactFields(fields, "seq", "type", field, "recursive"); err != nil {
+	case RecordRuntime:
+		if err := requireFields(fields, "runtime"); err != nil {
 			return Record{}, err
 		}
-		if err := requireFields(fields, field); err != nil {
-			return Record{}, err
-		}
-		if r.Type == RecordForkRuntime {
-			runtimeFields, err := objectFields(fields["runtime"])
-			if err != nil {
-				return Record{}, invalidf("fork runtime: %v", err)
-			}
-			if err := rejectNullFields(runtimeFields, "announcement", "system_profile", "compaction"); err != nil {
-				return Record{}, err
-			}
-		}
-		var w struct {
-			recordPrefix
-			Runtime   *ForkRuntime  `json:"runtime"`
-			Speed     llm.SpeedMode `json:"speed"`
-			Recursive bool          `json:"recursive,omitempty"`
-		}
-		if err := strictDecode(line, &w); err != nil {
-			return Record{}, invalidf("fork configuration: %v", err)
-		}
-		r.ForkRuntime, r.ForkSpeed, r.ForkSpeedRecursive = w.Runtime, w.Speed, w.Recursive
-	case RecordRuntimeBaseline:
-		if _, ok := fields["curator"]; !ok {
-			return Record{}, invalidf("field %q is missing", "curator")
-		}
-		if err := requireFields(fields, "inference"); err != nil {
+		if err := rejectNullFields(fields, "announcement"); err != nil {
 			return Record{}, err
 		}
 		var w struct {
 			recordPrefix
-			RuntimeBaseline
+			Runtime      Runtime `json:"runtime"`
+			Announcement string  `json:"announcement,omitempty"`
 		}
 		if err := strictDecode(line, &w); err != nil {
 			return Record{}, err
 		}
-		r.Baseline = &w.RuntimeBaseline
+		r.Runtime, r.Announcement = &w.Runtime, w.Announcement
 	case RecordDispatchBaseline, RecordDispatchResume:
 		if err := decodeFlatDispatchBaseline(line, fields, &r); err != nil {
 			return Record{}, err
@@ -1896,8 +1847,20 @@ func decodeRecord(line []byte) (Record, error) {
 			NotStarted: w.NotStarted,
 		}
 		r.Timestamp = w.Timestamp.Time
-	case RecordModelResolved, RecordEffort, RecordThinkingBudget, RecordSystemPrompt, RecordDiagnostic, RecordCompactionSetting:
-		return decodeMainTransition(fields, line, r)
+	case RecordDiagnostic:
+		if err := requireFields(fields, "name", "data"); err != nil {
+			return Record{}, err
+		}
+		var diagnostic struct {
+			recordPrefix
+			Name string         `json:"name"`
+			Data jsontext.Value `json:"data"`
+		}
+		if err := strictDecode(line, &diagnostic); err != nil {
+			return Record{}, err
+		}
+		r.Name = diagnostic.Name
+		r.Data = bytes.Clone(diagnostic.Data)
 	case RecordCompactionStart:
 		if err := requireFields(fields, "compact_through_seq"); err != nil {
 			return Record{}, err
@@ -1929,98 +1892,20 @@ func decodeRecord(line []byte) (Record, error) {
 		r.Curator = &w.Curator
 		r.CompactionMessages = w.Messages
 		return r, validateCompactionEnd(r)
+	case RecordRewind:
+		if err := requireFields(fields, "through"); err != nil {
+			return Record{}, err
+		}
+		var w struct {
+			recordPrefix
+			Through uint64 `json:"through"`
+		}
+		if err := strictDecode(line, &w); err != nil {
+			return Record{}, err
+		}
+		r.RewindThrough = w.Through
 	default:
 		return Record{}, invalidf("unknown record type %q", r.Type)
-	}
-	return r, nil
-}
-func decodeMainTransition(fields map[string]jsontext.Value, line []byte, r Record) (Record, error) {
-	switch r.Type {
-	case RecordModelResolved:
-		if err := requireFields(fields, "model", "system_prompt"); err != nil {
-			return Record{}, err
-		}
-		var w struct {
-			recordPrefix
-			Model        llm.Model `json:"model"`
-			SystemPrompt string    `json:"system_prompt"`
-		}
-		if err := strictDecode(line, &w); err != nil {
-			return Record{}, invalidf("model resolved: %v", err)
-		}
-		r.Model = &w.Model
-		r.SystemPrompt = w.SystemPrompt
-	case RecordEffort:
-		if err := requireFields(fields, "effort"); err != nil {
-			return Record{}, err
-		}
-		var w struct {
-			recordPrefix
-			Effort llm.Effort `json:"effort"`
-		}
-		if err := strictDecode(line, &w); err != nil {
-			return Record{}, err
-		}
-		r.Effort = w.Effort
-	case RecordThinkingBudget:
-		if err := requireFields(fields, "thinking_budget"); err != nil {
-			return Record{}, err
-		}
-		var w struct {
-			recordPrefix
-			ThinkingBudget int `json:"thinking_budget"`
-		}
-		if err := strictDecode(line, &w); err != nil {
-			return Record{}, err
-		}
-		r.ThinkingBudget = w.ThinkingBudget
-	case RecordSystemPrompt:
-		if err := requireFields(fields, "system_prompt"); err != nil {
-			return Record{}, err
-		}
-		if err := rejectNullFields(fields, "announcement", "system_profile"); err != nil {
-			return Record{}, err
-		}
-		var w struct {
-			recordPrefix
-			SystemPrompt  string       `json:"system_prompt"`
-			SystemProfile string       `json:"system_profile,omitempty"`
-			PromptPolicy  PromptPolicy `json:"prompt_policy,omitempty"`
-			Announcement  string       `json:"announcement,omitempty"`
-		}
-		if err := strictDecode(line, &w); err != nil {
-			return Record{}, invalidf("system prompt: %v", err)
-		}
-		r.SystemPrompt = w.SystemPrompt
-		r.PromptPolicy = w.PromptPolicy
-		r.SystemProfile = w.SystemProfile
-		r.Announcement = w.Announcement
-	case RecordDiagnostic:
-		if err := requireFields(fields, "name", "data"); err != nil {
-			return Record{}, err
-		}
-		var diagnostic struct {
-			recordPrefix
-			Name string         `json:"name"`
-			Data jsontext.Value `json:"data"`
-		}
-		if err := strictDecode(line, &diagnostic); err != nil {
-			return Record{}, err
-		}
-		r.Name = diagnostic.Name
-		r.Data = bytes.Clone(diagnostic.Data)
-	case RecordCompactionSetting:
-		if err := requireFields(fields, "setting"); err != nil {
-			return Record{}, err
-		}
-		var setting struct {
-			recordPrefix
-			Value int `json:"setting"`
-		}
-		if err := strictDecode(line, &setting); err != nil {
-			return Record{}, err
-		}
-		r.Compaction = setting.Value
 	}
 	return r, nil
 }
@@ -2114,28 +1999,16 @@ func encodeRecord(r Record) ([]byte, error) {
 	options := []json.Options{jsontext.PreserveRawStrings(true)}
 	var value any
 	switch r.Type {
-	case RecordForkSpeed:
-		value = struct {
-			Seq       uint64        `json:"seq"`
-			Type      RecordType    `json:"type"`
-			Speed     llm.SpeedMode `json:"speed"`
-			Recursive bool          `json:"recursive,omitzero"`
-		}{r.Seq, r.Type, r.ForkSpeed, r.ForkSpeedRecursive}
-	case RecordForkRuntime:
-		value = struct {
-			Seq     uint64       `json:"seq"`
-			Type    RecordType   `json:"type"`
-			Runtime *ForkRuntime `json:"runtime,omitempty"`
-		}{r.Seq, r.Type, r.ForkRuntime}
-	case RecordRuntimeBaseline:
-		if r.Baseline == nil {
-			return nil, ErrMissingBaseline
+	case RecordRuntime:
+		if r.Runtime == nil {
+			return nil, invalidf("runtime is missing")
 		}
 		value = struct {
-			Seq  uint64     `json:"seq"`
-			Type RecordType `json:"type"`
-			RuntimeBaseline
-		}{r.Seq, r.Type, *r.Baseline}
+			Seq          uint64     `json:"seq"`
+			Type         RecordType `json:"type"`
+			Runtime      *Runtime   `json:"runtime"`
+			Announcement string     `json:"announcement,omitempty"`
+		}{r.Seq, r.Type, r.Runtime, r.Announcement}
 	case RecordDispatchBaseline, RecordDispatchResume:
 		if r.DispatchBaseline == nil {
 			return nil, ErrMissingBaseline
@@ -2174,12 +2047,6 @@ func encodeRecord(r Record) ([]byte, error) {
 			DispatchTerminal
 			Timestamp UTCTime `json:"timestamp"`
 		}{r.Seq, r.Type, *r.Terminal, UTCTime{Time: r.Timestamp}}
-	case RecordCompactionSetting:
-		value = struct {
-			Seq     uint64     `json:"seq"`
-			Type    RecordType `json:"type"`
-			Setting int        `json:"setting"`
-		}{r.Seq, r.Type, r.Compaction}
 	case RecordCompactionStart:
 		value = struct {
 			Seq               uint64     `json:"seq"`
@@ -2196,37 +2063,12 @@ func encodeRecord(r Record) ([]byte, error) {
 			Curator  InferenceSettings `json:"curator"`
 			Messages int               `json:"messages"`
 		}{r.Seq, r.Type, *r.Curator, r.CompactionMessages}
-	case RecordModelResolved:
-		if r.Model == nil {
-			return nil, invalidf("model is missing")
-		}
+	case RecordRewind:
 		value = struct {
-			Seq          uint64     `json:"seq"`
-			Type         RecordType `json:"type"`
-			Model        llm.Model  `json:"model"`
-			SystemPrompt string     `json:"system_prompt"`
-		}{r.Seq, r.Type, *r.Model, r.SystemPrompt}
-	case RecordEffort:
-		value = struct {
-			Seq    uint64     `json:"seq"`
-			Type   RecordType `json:"type"`
-			Effort llm.Effort `json:"effort"`
-		}{r.Seq, r.Type, r.Effort}
-	case RecordThinkingBudget:
-		value = struct {
-			Seq            uint64     `json:"seq"`
-			Type           RecordType `json:"type"`
-			ThinkingBudget int        `json:"thinking_budget"`
-		}{r.Seq, r.Type, r.ThinkingBudget}
-	case RecordSystemPrompt:
-		value = struct {
-			Seq           uint64       `json:"seq"`
-			Type          RecordType   `json:"type"`
-			SystemPrompt  string       `json:"system_prompt"`
-			SystemProfile string       `json:"system_profile,omitempty"`
-			PromptPolicy  PromptPolicy `json:"prompt_policy,omitempty"`
-			Announcement  string       `json:"announcement,omitempty"`
-		}{r.Seq, r.Type, r.SystemPrompt, r.SystemProfile, r.PromptPolicy, r.Announcement}
+			Seq     uint64     `json:"seq"`
+			Type    RecordType `json:"type"`
+			Through uint64     `json:"through"`
+		}{r.Seq, r.Type, r.RewindThrough}
 	case RecordClaudeRun:
 		if r.ClaudeRun == nil {
 			return nil, invalidf("claude envelope is missing")
@@ -2278,26 +2120,6 @@ func validateHeader(h Header, scope JournalScope, owner string) error {
 	}
 	if h.Session != "" || h.Origin != nil || h.Dispatch != owner || !validIdentifier(h.Dispatch) {
 		return invalidf("invalid dispatch header ownership")
-	}
-	return nil
-}
-func validateRuntimeBaseline(b *RuntimeBaseline) error {
-	if b == nil {
-		return ErrMissingBaseline
-	}
-	if err := b.PromptPolicy.validate(); err != nil {
-		return err
-	}
-	if err := b.Inference.Validate(); err != nil {
-		return invalidf("baseline primary: %v", err)
-	}
-	if b.Curator != nil {
-		if b.Curator.SystemPrompt == "" {
-			return invalidf("baseline curator system prompt is empty")
-		}
-		if err := b.Curator.Validate(); err != nil {
-			return invalidf("baseline curator: %v", err)
-		}
 	}
 	return nil
 }
@@ -2499,17 +2321,10 @@ func transcriptMessage(r Record) (MessageRecord, bool) {
 	if r.Type == RecordMessage {
 		return messageRecord(r), true
 	}
-	var announcement string
-	switch r.Type {
-	case RecordSystemPrompt:
-		announcement = r.Announcement
-	case RecordForkRuntime:
-		announcement = r.ForkRuntime.Announcement
-	}
-	if announcement == "" {
+	if r.Announcement == "" {
 		return MessageRecord{}, false
 	}
-	message := llm.Message{Role: llm.RoleSystem, Text: announcement}
+	message := llm.Message{Role: llm.RoleSystem, Text: r.Announcement}
 	raw, _ := json.Marshal(message)
 	return MessageRecord{
 		Seq:     r.Seq,
@@ -2788,7 +2603,7 @@ func (j *Journal) PublishRewind(through uint64, id string) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if through < 1 || !slices.Contains(p.boundaries, through) {
+	if !slices.Contains(p.cuts, through) {
 		return nil, fmt.Errorf("%w: %d", ErrBoundary, through)
 	}
 	hostname, err := os.Hostname()

@@ -4,14 +4,14 @@
 package cortex
 
 import (
-	"bytes"
 	"embed"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"text/template"
+
+	"patel.codes/llm/internal/library"
 )
 
 func RenderUserSystemFile(path, text string, headless bool) (string, error) {
@@ -20,44 +20,22 @@ func RenderUserSystemFile(path, text string, headless bool) (string, error) {
 	if line != marker && !(newline && line == marker+"\r") {
 		return text, nil
 	}
-	// Count the marker line in diagnostics without adding to
-	// the rendered text.
-	tmpl, err := template.New(path).Parse("{{/*\n*/}}" + body)
+	// Count the marker line in diagnostics without adding to the
+	// rendered text.
+	return render(path, "{{/*\n*/}}"+body, struct{ Headless bool }{headless})
+}
+
+func render(name, source string, data any) (string, error) {
+	tmpl, err := template.New(name).Option("missingkey=error").Parse(source)
 	if err != nil {
 		return "", err
 	}
-	data := struct {
-		Headless bool
-	}{
-		Headless: headless,
-	}
-	var rendered bytes.Buffer
-	if err := tmpl.Execute(&rendered, data); err != nil {
+	var out strings.Builder
+	if err := tmpl.Execute(&out, data); err != nil {
 		return "", err
 	}
-	return rendered.String(), nil
+	return out.String(), nil
 }
-
-var (
-	// ErrUnknownToolTemplate reports a requested tool without prompt
-	// guidance.
-	ErrUnknownToolTemplate = errors.New("unknown tool prompt template")
-
-	toolTemplateOrder = []string{
-		"tool_read",
-		"tool_edit",
-		"tool_write",
-		"tool_bash",
-		"tool_task",
-		"tool_search",
-		"tool_openalex",
-		"tool_fetch",
-		"tool_arxiv",
-		"tool_think",
-		"tool_subagent",
-		"tool_yield",
-	}
-)
 
 // NamedFragment retains one rendered
 // template for attribution.
@@ -78,18 +56,43 @@ var (
 	//go:embed templates/system_prompt.md
 	systemPromptRaw string
 
-	//go:embed templates/profiles/*.md
-	profileFS  embed.FS
-	systemTmpl = template.Must(mustRuntimeTemplate("system", systemPromptRaw).ParseFS(profileFS, "templates/profiles/*.md"))
+	systemTmpl = mustRuntimeTemplate("system", systemPromptRaw)
 
 	//go:embed templates/subagent_system_prompt.md
 	subagentSystemPromptRaw string
 	subagentTmpl            = mustRuntimeTemplate("subagent", subagentSystemPromptRaw)
 
-	//go:embed templates/tools.md templates/tools/*.md
-	toolPromptFS embed.FS
-	toolTmpl     = mustToolTemplates()
+	//go:embed templates/guidance/*.md
+	guidanceFS      embed.FS
+	guidanceCatalog = library.New("internal/cortex", "templates/guidance", guidanceFS, nil)
 )
+
+// LoadPrompts snapshots library content
+// before the harness starts any agents.
+func LoadPrompts(home string) error {
+	for _, catalog := range []*library.Catalog{profiles, toolCatalog, guidanceCatalog} {
+		if err := catalog.Load(home); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(profiles.Names(), SystemProfileDefault) {
+		slog.Warn("unusable default system profile; using shipped catalog")
+		profiles.UseBuiltins()
+	}
+	return nil
+}
+
+// Guidance supplies only the optional prose slots.
+// The enclosing template always renders provenance
+// and runtime restrictions.
+func guidance(names ...string) map[string]string {
+	text := make(map[string]string, len(names))
+	for _, name := range names {
+		body, _ := guidanceCatalog.Lookup(name)
+		text[name] = strings.TrimSpace(body)
+	}
+	return text
+}
 
 func mustRuntimeTemplate(name, source string) *template.Template {
 	tmpl := template.New(name).Option("missingkey=error")
@@ -99,79 +102,18 @@ func mustRuntimeTemplate(name, source string) *template.Template {
 }
 
 type mainTemplateData struct {
-	Profile           string
+	Guidance          map[string]string
 	ProfileBehavior   string
+	ProfileAddendum   string
 	Headless          bool
 	FinalResponseOnly bool
-}
-
-func mustToolTemplates() *template.Template {
-	parsed, err := template.New("tools").
-		Option("missingkey=error").
-		ParseFS(toolPromptFS, "templates/tools.md", "templates/tools/*.md")
-	if err != nil {
-		panic(fmt.Sprintf("parse cortex tool templates: %v", err))
-	}
-	for _, name := range ToolTemplateNames() {
-		if parsed.Lookup(name) == nil {
-			panic(fmt.Sprintf("cortex: missing tool template %q", name))
-		}
-	}
-	return parsed
-}
-
-// ToolTemplateNames returns the canonical
-// real tool names with prompt templates.
-func ToolTemplateNames() []string {
-	names := slices.Clone(toolTemplateOrder)
-	slices.Sort(names)
-	return names
-}
-
-func renderToolFragments(agentType string, names []string) ([]NamedFragment, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
-	for _, name := range names {
-		if !slices.Contains(toolTemplateOrder, name) {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownToolTemplate, name)
-		}
-	}
-	fragments := make([]NamedFragment, 0, len(toolTemplateOrder))
-	for _, name := range toolTemplateOrder {
-		if !slices.Contains(names, name) {
-			continue
-		}
-		var out strings.Builder
-		if err := toolTmpl.ExecuteTemplate(&out, name, agentType); err != nil {
-			return nil, err
-		}
-		text := strings.TrimSpace(out.String())
-		if text != "" {
-			fragmentName := strings.TrimPrefix(name, "tool_")
-			fragments = append(fragments, NamedFragment{Name: fragmentName, Text: text})
-		}
-	}
-	return fragments, nil
-}
-
-func composeFragments(fragments []NamedFragment) (string, error) {
-	texts := make([]string, 0, len(fragments))
-	for _, fragment := range fragments {
-		texts = append(texts, fragment.Text)
-	}
-	body := strings.Join(texts, "\n\n")
-	var out strings.Builder
-	if err := toolTmpl.ExecuteTemplate(&out, "tools", body); err != nil {
-		return "", fmt.Errorf("render tool wrapper: %w", err)
-	}
-	return out.String(), nil
 }
 
 // SubagentSystemPrompt renders the canonical child-agent
 // base prompt.
 func SubagentSystemPrompt(hostPolicy string) (string, error) {
 	data := subagentTemplateData{
+		Guidance:   guidance("subagent"),
 		Headless:   true,
 		HostPolicy: hostPolicy,
 	}
@@ -182,21 +124,8 @@ func SubagentSystemPrompt(hostPolicy string) (string, error) {
 	return out.String(), nil
 }
 
-// ToolGuidance renders canonical guidance for the agent type and
-// exact admitted tool set.
-func ToolGuidance(agentType string, names []string) (string, error) {
-	fragments, err := renderToolFragments(agentType, names)
-	if err != nil {
-		return "", err
-	}
-	tools, err := composeFragments(fragments)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(tools), nil
-}
-
 type subagentTemplateData struct {
+	Guidance          map[string]string
 	HostPolicy        string
 	Headless          bool
 	FinalResponseOnly bool
@@ -252,17 +181,16 @@ func (p Parts) TokenEstimates(estimate func(string) int) TokenBreakdown {
 // can count each. `names` is the admitted tool name set.
 func SystemPromptParts(personality string, names []string, headless bool, profile string) (Parts, error) {
 	slog.Debug("cortex: SystemPromptParts", "tools", names, "personalityLen", len(personality))
+	behavior, addendum, err := profileBehavior(profile, headless)
+	if err != nil {
+		return Parts{}, fmt.Errorf("render system profile: %w", err)
+	}
 	data := mainTemplateData{
-		Profile:           profile,
+		Guidance:          guidance("interaction", "design", "output"),
+		ProfileBehavior:   behavior,
+		ProfileAddendum:   addendum,
 		Headless:          headless,
 		FinalResponseOnly: headless,
-	}
-	if !IsBuiltInSystemProfile(profile) {
-		behavior, err := readSystemProfile(profile, headless)
-		if err != nil {
-			return Parts{}, fmt.Errorf("load system profile: %w", err)
-		}
-		data.ProfileBehavior = behavior
 	}
 	var base strings.Builder
 	if err := systemTmpl.Execute(&base, data); err != nil {

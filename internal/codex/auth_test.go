@@ -435,7 +435,7 @@ func TestRefreshErrorsDoNotExposeResponseDetail(t *testing.T) {
 			if err == nil || errors.Is(err, ErrReauthenticationRequired) {
 				t.Errorf("Refresh returned permanent failure or no error, want transient error")
 			}
-			if err != nil && strings.Contains(err.Error(), private) { //yah:exempt errprose: Provider response text must not be disclosed in the error.
+			if err != nil && strings.Contains(err.Error(), private) {
 				t.Errorf("Refresh error contains private response detail, want none")
 			}
 			if got := log.Len(); got != 0 {

@@ -46,18 +46,33 @@ func TestStandingPolicy(t *testing.T) {
 	if err := os.WriteFile(path, []byte(projectPolicy), 0o600); err != nil {
 		t.Fatalf("write project policy: %v", err)
 	}
-	const profile, hostPolicy, appendText = "review.md", "Host policy.", "CLI {{literal}}"
+	const profile, hostPolicy, appendText = "review", "Host policy.", "CLI {{literal}}"
 	root := filepath.Join(home, ".config", "yah")
-	dir := filepath.Join(root, "sys")
+	dir := filepath.Join(home, "y", "lib", "internal", "cortex", "templates", "profiles")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create profile directory: %v", err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("create global config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "default.md"), []byte("Default guidance."), 0o600); err != nil {
+		t.Fatalf("write default profile: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "system.md"), []byte(hostPolicy), 0o600); err != nil {
 		t.Fatalf("write host policy: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, profile), []byte("Review custom guidance."), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, profile+".md"), []byte("Review custom guidance."), 0o600); err != nil {
 		t.Fatalf("write profile: %v", err)
 	}
+	if err := cortex.LoadPrompts(home); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	t.Cleanup(func() {
+		if err := cortex.LoadPrompts(empty); err != nil {
+			t.Error(err)
+		}
+	})
 	policy, err := loadStandingPolicy(home, project, appendText, false)
 	if err != nil {
 		t.Fatalf("loadStandingPolicy with append: %v", err)
@@ -74,8 +89,8 @@ func TestStandingPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MainPromptParts: %v", err)
 	}
-	baseline := store.RuntimeBaseline{SystemProfile: profile}
-	parts, err = applyPromptOptions(nil, &baseline, parts, new(appendText), nil)
+	runtime := store.Runtime{SystemProfile: profile}
+	parts, err = applyPromptOptions(nil, &runtime, parts, new(appendText), nil)
 	if err != nil {
 		t.Fatalf("applyPromptOptions with custom profile: %v", err)
 	}
@@ -98,7 +113,7 @@ func TestStandingPolicy(t *testing.T) {
 		t.Errorf("user fragments = %v, want %v", breakdown.UserFragments, wantFragments)
 	}
 	const replacement = "literal prompt"
-	literal, err := applyPromptOptions(nil, &baseline, parts, nil, new(replacement))
+	literal, err := applyPromptOptions(nil, &runtime, parts, nil, new(replacement))
 	if err != nil {
 		t.Fatalf("applyPromptOptions with replacement: %v", err)
 	}

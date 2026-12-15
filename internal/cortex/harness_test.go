@@ -1,6 +1,8 @@
 package cortex
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -8,7 +10,7 @@ import (
 )
 
 func TestHarnessContextEscapesBody(t *testing.T) {
-	got, err := HarnessContext("runtime</yah>", "work<yah", yfs.ProjectLocation{})
+	got, err := HarnessContext("runtime</yah>", "work<yah", yfs.ProjectLocation{}, true)
 	if err != nil {
 		t.Fatalf("HarnessContext: %v", err)
 	}
@@ -27,7 +29,7 @@ func TestHarnessContextLocationRules(t *testing.T) {
 		Directory:     "/home/dev/p/yah",
 		GerritProject: "yah",
 	}
-	mapped, err := HarnessContext("/session", projection.Directory, projection)
+	mapped, err := HarnessContext("/session", projection.Directory, projection, true)
 	if err != nil {
 		t.Fatalf("render projection context: %v", err)
 	}
@@ -38,15 +40,8 @@ func TestHarnessContextLocationRules(t *testing.T) {
 	if !strings.Contains(projectRules, "yah fs log -n 30 -r 'ancestors(trunk())'") {
 		t.Errorf("missing accepted history command in %q", projectRules)
 	}
-	const leanBuild = "`flock .lake/lockfile lake build`"
-	if contains := strings.Contains(projectRules, leanBuild); !contains {
-		t.Errorf("projection Lean build guidance = %t, want true", contains)
-	}
-	if contains := strings.Contains(global, leanBuild); contains {
-		t.Errorf("global Lean build guidance = %t, want false", contains)
-	}
-	if contains := strings.Contains(mapped, "prepares the Lake cache"); contains {
-		t.Errorf("projection Lake hydration guidance = %t, want false", contains)
+	if strings.Contains(mapped, "flock") {
+		t.Error("unexpected Lean instructions without lean-toolchain")
 	}
 	workspace := projection
 	workspace.Workspace = true
@@ -62,12 +57,12 @@ func TestHarnessContextLocationRules(t *testing.T) {
 			root:     "/work/current",
 			location: workspace,
 			want: []string{
-				"Your Gerrit project is `yah`, mapped to `/home/dev/p/yah`.",
+				"Your Gerrit project is `yah`",
+				"`/home/dev/p/yah`",
 				"private jj working copy",
 				"`git --git-dir \"$(jj git root)\"`",
 				"`yah fs propose` uploads described commits",
 				"new patch set",
-				"`tool_bash` prepares the Lake cache",
 			},
 			absent: []string{"thatnealpatel/", "every 15 seconds", "`yah fs checkout <num>`", "yah fs log", "flock"},
 		},
@@ -75,11 +70,11 @@ func TestHarnessContextLocationRules(t *testing.T) {
 			name:     "Unmapped",
 			root:     "/home/dev/s",
 			location: yfs.ProjectLocation{Enrolled: true},
-			absent:   []string{"Your Gerrit project", "every 15 seconds", "private jj working copy", "flock", "prepares the Lake cache"},
+			absent:   []string{"Your Gerrit project", "every 15 seconds", "private jj working copy", "flock", "lake build"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := HarnessContext("/session", tc.root, tc.location)
+			got, err := HarnessContext("/session", tc.root, tc.location, false)
 			if err != nil {
 				t.Fatalf("render harness context: %v", err)
 			}
@@ -95,6 +90,47 @@ func TestHarnessContextLocationRules(t *testing.T) {
 			}
 			if same := strings.HasSuffix(got, heading+global); !same {
 				t.Errorf("same global rules as projection = %t, want true", same)
+			}
+		})
+	}
+}
+
+func TestLeanHarnessContext(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "lean-toolchain"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		main     bool
+		location yfs.ProjectLocation
+		want     string
+	}{
+		{"Project", true, yfs.ProjectLocation{Enrolled: true, Directory: root}, "flock .lake/lockfile lake build"},
+		{"Workspace", true, yfs.ProjectLocation{
+			Enrolled:  true,
+			Directory: "/project",
+			Workspace: true,
+		}, "`/project`"},
+		{"Standalone", true, yfs.ProjectLocation{}, "`lake exe cache get`"},
+		{"Worker", false, yfs.ProjectLocation{Enrolled: true, Directory: root}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := HarnessContext("/session", root, tc.location, tc.main)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.main {
+				if strings.Contains(got, "### Lean builds") || strings.Contains(got, "flock") {
+					t.Errorf("worker got warm-up guidance: %s", got)
+				}
+				return
+			}
+			for _, want := range []string{tc.want, "lake exe cache get", "enableArtifactCache = true", "restoreAllArtifacts = true"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in Lean guidance: %s", want, got)
+				}
 			}
 		})
 	}

@@ -42,6 +42,7 @@ type ToolPhase string
 
 const (
 	ToolStart    ToolPhase = "start"
+	ToolPromoted ToolPhase = "promoted"
 	ToolDone     ToolPhase = "done"
 	ToolProgress ToolPhase = "progress"
 )
@@ -194,7 +195,6 @@ type Agent struct {
 	dispatch        dispatchSelector
 	feedbackURL     string
 	claudeQuotaURL  string
-	forkSession     bool
 	recursive       bool
 	activeSubagents int
 	liveTreeTasks   int
@@ -235,8 +235,9 @@ type Agent struct {
 	inbox        chan any
 
 	// A turn-boundary hint for delivery
-	// only; the owner still admits forks.
-	forkDeliveryMayWait atomic.Bool
+	// only; the owner still admits forks
+	// and rewinds.
+	idleDeliveryMayWait atomic.Bool
 
 	// The fields below are the operational
 	// state of one [Agent.Run]. New seeds
@@ -257,19 +258,11 @@ type Agent struct {
 	compactionCurrent      *compactionJob
 	compactionPending      []*compactionOwnerRequest
 	waiters                []chan error
-	model                  *llm.Model
+	settings               *store.Runtime
 	provider               llm.Provider
-	systemPrompt           string
-	promptPolicy           store.PromptPolicy
-	systemProfile          string
 	history                []llm.Message
 	view                   contextView
-	compactionOverride     *int
 	childCompactionDefault *int
-	sessEffort             llm.Effort
-	sessThinkingBudget     int
-	sessSpeedMode          llm.SpeedMode
-	sessSpeedRecursive     bool
 	caps                   llm.Caps
 	contextConfig          uint64
 	contextFill            float64
@@ -306,15 +299,12 @@ type Params struct {
 	Dispatch           dispatchSelector
 	FeedbackURL        string
 	ClaudeQuotaURL     string
-	ForkSession        bool
-	SpeedMode          llm.SpeedMode
-	SpeedRecursive     bool
 	RecursiveSpeedMode llm.SpeedMode
 	Recursive          bool
 	SessionID          string
 	CacheDispatch      string
 	Runtime            string
-	Inference          *store.InferenceSettings
+	Settings           *store.Runtime
 	Curator            *store.InferenceSettings
 	HTTPClient         *http.Client
 	// IgnoredProviders is caller-owned
@@ -347,8 +337,6 @@ type Params struct {
 	Sink             func(Event)
 	BugReportURL     string
 	BugReportDeposit tools.DepositFunc
-	PromptPolicy     store.PromptPolicy
-	SystemProfile    string
 	// StandingPolicy and Headless are the
 	// immutable inputs [Agent.SwapModel]
 	// rebuilds ordinary prompt guidance
@@ -404,7 +392,7 @@ func New(ctx context.Context, p *Params) (*Agent, error) {
 			return nil, fmt.Errorf("agent tool directory: %w", err)
 		}
 	}
-	harnessContext, err := cortex.HarnessContext(p.Runtime, root, p.ProjectLocation)
+	harnessContext, err := cortex.HarnessContext(p.Runtime, root, p.ProjectLocation, p.Parent == nil)
 	if err != nil {
 		return nil, err
 	}
@@ -412,13 +400,20 @@ func New(ctx context.Context, p *Params) (*Agent, error) {
 }
 
 func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Agent, error) {
-	if p.Inference == nil {
+	if p.Settings == nil {
 		return nil, ErrInferenceUnavailable
 	}
-	inference := *p.Inference
-	if err := inference.Validate(); err != nil {
+	settings := *p.Settings
+	if err := settings.Validate(); err != nil {
 		return nil, fmt.Errorf("agent inference settings: %w", err)
 	}
+	if p.RecursiveSpeedMode != llm.Standard {
+		settings.Speed, settings.SpeedRecursive = p.RecursiveSpeedMode, true
+	}
+	if settings.SystemProfile == "" {
+		settings.SystemProfile = cortex.SystemProfileDefault
+	}
+	inference := settings.Inference
 	curatorSettings := cloneInferenceSettings(p.Curator)
 	configured, err := configuredAgentTools(p.Tools)
 	if err != nil {
@@ -450,8 +445,7 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		feedbackURL:             p.FeedbackURL,
 		claudeQuotaURL:          p.ClaudeQuotaURL,
 		recursive:               p.Recursive,
-		sessSpeedMode:           p.SpeedMode,
-		sessSpeedRecursive:      p.SpeedRecursive,
+		settings:                &settings,
 		responsesConversationID: codex.ConversationID(p.SessionID, p.ID),
 		tools:                   registered,
 		scope:                   tools.NewScope(root),
@@ -470,7 +464,6 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		bugReportURL:            p.BugReportURL,
 		bugReportDeposit:        p.BugReportDeposit,
 		persister:               p.Persister,
-		forkSession:             p.ForkSession,
 		promptNames:             toolNames(configured),
 		standingPolicy:          p.StandingPolicy,
 		headless:                p.Headless,
@@ -484,9 +477,6 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		done:                    make(chan struct{}),
 		cancelSignal:            make(chan error, 1),
 		inbox:                   make(chan any),
-	}
-	if p.RecursiveSpeedMode != llm.Standard {
-		a.sessSpeedMode, a.sessSpeedRecursive = p.RecursiveSpeedMode, true
 	}
 	if err := a.prepareRuntime(ctx, inference); err != nil {
 		return nil, err
@@ -512,9 +502,6 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 		if err != nil {
 			return nil, err
 		}
-		if p.ID == "" && snapshot != nil {
-			a.compactionOverride = snapshot.CompactionOverride
-		}
 		a.view = viewFromSnapshot(snapshot)
 	}
 	initialState := SubagentInference
@@ -531,16 +518,7 @@ func newAgent(ctx context.Context, p *Params, root, harnessContext string) (*Age
 	if p.ID != "" {
 		status.modelName = subagentModelName(&inference.Model)
 	}
-	a.model = &inference.Model
-	a.systemPrompt = inference.SystemPrompt
-	a.promptPolicy = p.PromptPolicy
-	a.systemProfile = p.SystemProfile
-	if a.systemProfile == "" {
-		a.systemProfile = cortex.SystemProfileDefault
-	}
 	a.history = history
-	a.sessEffort = inference.Effort
-	a.sessThinkingBudget = inference.ThinkingBudget
 	a.lastProvider = latestObservedProvider(initialRecords)
 	a.tokRate = newTracker(tokRateRing)
 	a.status = status
@@ -597,9 +575,6 @@ var errMissingMainReplay = errors.New("missing main replay")
 // ResumeParams carries the policy inputs
 // used to resume a main agent.
 type ResumeParams struct {
-	// Curator carries current planning
-	// settings, refreshed on resume.
-	Curator          *store.InferenceSettings
 	Replay           *store.Replay
 	PromptNames      []string
 	StandingPolicy   string
@@ -608,40 +583,31 @@ type ResumeParams struct {
 	SkipPromptRender bool
 }
 
-// Resume derives active inference and curator settings from current policy
-// without mutating historical replay evidence.
-func Resume(p ResumeParams) (store.RuntimeBaseline, *cortex.Parts, error) {
-	if p.Replay == nil || p.Replay.Baseline == nil {
-		return store.RuntimeBaseline{}, nil, errMissingMainReplay
+// Resume returns the runtime in effect at the end of replay, bound to
+// the model's current endpoint. An ordinary session renders current
+// guidance; a literal or captured prompt is kept as recorded.
+func Resume(p ResumeParams) (*store.Runtime, *cortex.Parts, error) {
+	if p.Replay == nil || p.Replay.Runtime == nil {
+		return nil, nil, errMissingMainReplay
 	}
 	if p.Models == nil {
-		return store.RuntimeBaseline{}, nil, ErrModelsUnavailable
+		return nil, nil, ErrModelsUnavailable
 	}
-	baseline := *p.Replay.Baseline
-	runtime, captured := forkRuntime(p.Replay)
-	baseline.PromptPolicy = runtime.PromptPolicy
-	baseline.SystemProfile = runtime.SystemProfile
-	if captured {
-		baseline.Inference = runtime.Inference
-		baseline.ForkSpeed = runtime.Speed
-		baseline.ForkSpeedRecursive = runtime.SpeedRecursive
-	}
-	rebound, err := p.Models.Rebind(baseline.Inference.Model)
+	runtime := *p.Replay.Runtime
+	rebound, err := p.Models.Rebind(runtime.Inference.Model)
 	if err != nil {
-		return store.RuntimeBaseline{}, nil, fmt.Errorf("rebind resumed model: %w", err)
+		return nil, nil, fmt.Errorf("rebind resumed model: %w", err)
 	}
-	baseline.Inference.Model = *rebound
-	baseline.Curator = p.Curator
-	if captured || baseline.PromptPolicy == store.PromptLiteral || p.SkipPromptRender {
-		baseline.Inference.SystemPrompt = runtime.Inference.SystemPrompt
-		return baseline, &cortex.Parts{Base: baseline.Inference.SystemPrompt}, nil
+	runtime.Inference.Model = *rebound
+	if runtime.PromptPolicy != "" || p.SkipPromptRender {
+		return &runtime, &cortex.Parts{Base: runtime.Inference.SystemPrompt}, nil
 	}
-	parts, err := MainPromptParts(baseline.Inference.Model.Personality, p.PromptNames, p.StandingPolicy, p.Headless, baseline.SystemProfile)
+	parts, err := MainPromptParts(rebound.Personality, p.PromptNames, p.StandingPolicy, p.Headless, runtime.SystemProfile)
 	if err != nil {
-		return store.RuntimeBaseline{}, nil, err
+		return nil, nil, err
 	}
-	baseline.Inference.SystemPrompt = parts.String()
-	return baseline, parts, nil
+	runtime.Inference.SystemPrompt = parts.String()
+	return &runtime, parts, nil
 }
 
 func MainPromptParts(personality string, names []string, standingPolicy string, headless bool, profile string) (*cortex.Parts, error) {
@@ -791,6 +757,21 @@ func (a *Agent) BTW(ctx context.Context, question string) (string, error) {
 	return response.Text, nil
 }
 
+func inferenceSettings(model *llm.Model, systemPrompt string) store.InferenceSettings {
+	return store.InferenceSettings{
+		Model: *model,
+		Sampling: store.Sampling{
+			Temperature: new(model.Temperature),
+			TopP:        model.TopP,
+			TopK:        model.TopK,
+			MinP:        model.MinP,
+		},
+		Effort:         model.Effort,
+		ThinkingBudget: model.ThinkingBudget,
+		SystemPrompt:   systemPrompt,
+	}
+}
+
 func (a *Agent) completeInvocation(ctx context.Context, input turnInput, request *llm.Request, stream llm.StreamCallback) (*llm.Response, error) {
 	startedAt := time.Now()
 	timeout := input.model.ChatTimeoutDuration()
@@ -823,34 +804,37 @@ func (a *Agent) selectSystemProfile(name string) error {
 	if err := a.canAdmit(); err != nil {
 		return err
 	}
-	if a.operationalRunning() || a.pendingInputCount() != 0 || a.activeSubagents != 0 {
+	if !a.idle() {
 		return ErrAdmissionBusy
 	}
-	if a.promptPolicy == store.PromptLiteral {
+	if a.settings.PromptPolicy == store.PromptLiteral {
 		return ErrSystemProfileLiteral
 	}
 	if name == "" {
 		name = cortex.SystemProfileDefault
 	}
-	parts, err := MainPromptParts(a.model.Personality, a.promptNames, a.standingPolicy, a.headless, name)
+	parts, err := MainPromptParts(a.settings.Inference.Model.Personality, a.promptNames, a.standingPolicy, a.headless, name)
 	if err != nil {
 		return err
 	}
 	text := parts.String()
-	if name == a.systemProfile && text == a.systemPrompt {
+	if name == a.settings.SystemProfile && text == a.settings.Inference.SystemPrompt {
 		return nil
 	}
+	runtime := *a.settings
+	runtime.SystemProfile, runtime.Inference.SystemPrompt = name, text
 	notice := llm.YahHarness(fmt.Sprintf("System prompt profile %q is now active for subsequent replies. This announcement records a historical transition; follow the current system prompt rather than historical prompt guidance.", name))
 	return a.applyConfigurationMutation(&journalMutation{
-		systemPrompt:  &text,
-		systemProfile: &name,
-		announcement:  notice,
-		history:       []llm.Message{{Role: llm.RoleSystem, Text: notice}},
+		runtime:      &runtime,
+		announcement: notice,
+		history:      []llm.Message{{Role: llm.RoleSystem, Text: notice}},
 	})
 }
 
 func (a *Agent) applySystemPrompt(request *SystemPromptRequest) {
-	request.Response <- a.applyConfigurationMutation(&journalMutation{systemPrompt: &request.Prompt})
+	runtime := *a.settings
+	runtime.Inference.SystemPrompt = request.Prompt
+	request.Response <- a.applyConfigurationMutation(&journalMutation{runtime: &runtime})
 }
 
 type ownerPhase uint8
@@ -874,6 +858,9 @@ func (a *Agent) run(ctx context.Context) error {
 	a.backgroundChildren = make(map[string]*backgroundChild)
 
 	var (
+		attached            *bashAttachment
+		turnDone            <-chan struct{}
+		promote             <-chan time.Time
 		activeCompactionCtx context.Context
 		pendingSystemPrompt *SystemPromptRequest
 	)
@@ -902,7 +889,7 @@ func (a *Agent) run(ctx context.Context) error {
 		if !a.running() {
 			break
 		}
-		a.forkDeliveryMayWait.Store(pendingSystemPrompt == nil && a.forkIdle())
+		a.idleDeliveryMayWait.Store(pendingSystemPrompt == nil && a.idle())
 		var event any
 		// Once cancellation wins, stop
 		// selecting its permanently ready
@@ -910,6 +897,16 @@ func (a *Agent) run(ctx context.Context) error {
 		switch a.phase {
 		case ownerAccepting, ownerDraining:
 			select {
+			case <-turnDone:
+				attached.task.cancel(attached.turnCause())
+				turnDone, promote = nil, nil
+				continue
+			case <-promote:
+				promote = nil
+				if a.promoteBash(attached) {
+					attached, turnDone = nil, nil
+				}
+				continue
 			case <-ctx.Done():
 				a.enterCanceling(cancelWork, context.Cause(ctx))
 				continue
@@ -936,6 +933,8 @@ func (a *Agent) run(ctx context.Context) error {
 		// Owner queries and cancellation.
 		case *forkRequest:
 			a.handleFork(event, pendingSystemPrompt != nil)
+		case *rewindRequest:
+			a.handleRewind(event, pendingSystemPrompt != nil, cancelNudges)
 		case *RuntimeStatusRequest:
 			event.Response <- a.snapshotRuntimeStatus()
 		case *lifecycleSnapshotRequest:
@@ -958,7 +957,12 @@ func (a *Agent) run(ctx context.Context) error {
 
 		// Task and child requests.
 		case *startBashRequest:
-			event.response <- a.startBash(workCtx, event.call)
+			err := a.startBash(workCtx, event.call, event.attachment)
+			if event.attachment != nil && err == nil {
+				attached = event.attachment
+				turnDone, promote = attached.turnDone, attached.timer.C
+			}
+			event.response <- err
 		case *taskTailRequest:
 			event.response <- a.taskTail(event.task)
 		case *taskListRequest:
@@ -1009,16 +1013,30 @@ func (a *Agent) run(ctx context.Context) error {
 
 		// Task and tool lifecycle.
 		case taskProgress:
-			for _, task := range a.tasks {
+			if attached != nil && attached.task.call.id == event.id {
+				attached.task.appendProgress(event.text)
+				a.publishForegroundTool(event.event, 0)
+				break
+			}
+			for slug, task := range a.tasks {
 				if task.call.id == event.id {
+					event.event.TaskSlug = slug
 					a.publishEvent(Event{Kind: EventTool, Tool: event.event})
 					task.appendProgress(event.text)
 					break
 				}
 			}
 		case taskFinished:
+			if attached != nil && attached.task.call.id == event.id {
+				attached.timer.Stop()
+				a.publishForegroundTool(event.event, event.completed.elapsed)
+				attached.reply <- event.completed
+				attached, turnDone, promote = nil, nil, nil
+				break
+			}
 			for slug, task := range a.tasks {
 				if task.call.id == event.id {
+					event.event.TaskSlug = slug
 					a.telemetry.toolTime += event.completed.elapsed
 					a.telemetry.toolCalls++
 					event.event.Stats = statusStats(a.status)
@@ -1034,35 +1052,8 @@ func (a *Agent) run(ctx context.Context) error {
 				}
 			}
 		case *toolEventRequest:
-			if a.status.state != SubagentFinalizing {
-				now := time.Now()
-				// Tool start precedes completion in lifecycle order.
-				switch event.event.Phase {
-				case ToolStart:
-					a.status.activeTool = activeToolCall{
-						id:        event.event.CallID,
-						name:      event.event.Name,
-						input:     slices.Clone(event.event.Input),
-						startedAt: event.event.StartedAt,
-					}
-					a.status.active = true
-					a.status.state = SubagentToolExecution
-					a.status.stateAt = now
-				case ToolDone:
-					if a.status.active && a.status.activeTool.id == event.event.CallID {
-						a.status.activeTool = activeToolCall{}
-						a.status.active = false
-						a.status.state = SubagentInference
-						a.status.stateAt = now
-						a.telemetry.toolTime += event.elapsed
-						a.telemetry.toolCalls++
-					}
-				}
-			}
-			status := a.status
-			event.event.Stats = statusStats(status)
-			a.publishEvent(Event{Kind: EventTool, Tool: event.event})
-			event.response <- status
+			a.publishForegroundTool(event.event, event.elapsed)
+			event.response <- a.status
 
 		// Child lifecycle and telemetry.
 		case *childStatusEvent:
@@ -1079,7 +1070,7 @@ func (a *Agent) run(ctx context.Context) error {
 					a.contextMetrics = true
 					a.contextFill = event.contextFill
 				} else if !a.contextMetrics && event.usage.In > 0 {
-					a.contextFill = cortex.NewBudget(a.model.ContextWindow, a.model.MaxOutputTokens).Fill(event.usage.In)
+					a.contextFill = cortex.NewBudget(a.settings.Inference.Model.ContextWindow, a.settings.Inference.Model.MaxOutputTokens).Fill(event.usage.In)
 				}
 			}
 			if event.provider != "" {
@@ -1257,11 +1248,13 @@ func (a *Agent) run(ctx context.Context) error {
 				a.enterDraining(cancelNudges)
 			}
 		case *EffortRequest:
-			effort := event.Effort
-			event.Response <- a.applyConfigurationMutation(&journalMutation{effort: &effort})
+			runtime := *a.settings
+			runtime.Inference.Effort = event.Effort
+			event.Response <- a.applyConfigurationMutation(&journalMutation{runtime: &runtime})
 		case *ThinkingBudgetRequest:
-			budget := event.Budget
-			event.Response <- a.applyConfigurationMutation(&journalMutation{thinkingBudget: &budget})
+			runtime := *a.settings
+			runtime.Inference.ThinkingBudget = event.Budget
+			event.Response <- a.applyConfigurationMutation(&journalMutation{runtime: &runtime})
 		case *DiagnosticRequest:
 			event.Response <- a.applyConfigurationMutation(&journalMutation{diagnostic: event.Name, data: event.Data})
 		case *SystemPromptRequest:
@@ -1274,14 +1267,15 @@ func (a *Agent) run(ctx context.Context) error {
 			}
 			pendingSystemPrompt = event
 		case *CompactionSettingRequest:
-			setting := event.Setting
 			switch {
-			case setting >= a.model.ContextWindow:
-				event.Response <- fmt.Errorf("%w: %d tokens must be less than the active model's context window (%d tokens)", ErrInvalidCompactionSetting, setting, a.model.ContextWindow)
+			case event.Setting >= a.settings.Inference.Model.ContextWindow:
+				event.Response <- fmt.Errorf("%w: %d tokens must be less than the active model's context window (%d tokens)", ErrInvalidCompactionSetting, event.Setting, a.settings.Inference.Model.ContextWindow)
 			case a.id != "":
 				event.Response <- ErrCompactionImmutable
 			default:
-				event.Response <- a.applyConfigurationMutation(&journalMutation{compactionSetting: &setting})
+				runtime := *a.settings
+				runtime.CompactionOverride = new(event.Setting)
+				event.Response <- a.applyConfigurationMutation(&journalMutation{runtime: &runtime})
 			}
 
 		// Turn, bus, and work state.
@@ -1325,27 +1319,18 @@ func (a *Agent) run(ctx context.Context) error {
 			result := SpeedModeResult{SpeedMode: a.effectiveSpeedMode(), Recursive: a.speedRecursive()}
 			if err := a.canAdmit(); err != nil {
 				result.Err = err
-			} else if !a.model.SupportsSpeedMode(event.SpeedMode) {
-				result.Err = fmt.Errorf("%w: %s", ErrFastUnavailable, a.model.ModelID)
+			} else if !a.settings.Inference.Model.SupportsSpeedMode(event.SpeedMode) {
+				result.Err = fmt.Errorf("%w: %s", ErrFastUnavailable, a.settings.Inference.Model.ModelID)
 			} else {
 				speed, recursive := event.SpeedMode, event.Recursive
-				if speed == llm.Standard || (a.sessSpeedMode == speed && a.sessSpeedRecursive == recursive) {
+				runtime := *a.settings
+				if speed == llm.Standard || (runtime.Speed == speed && runtime.SpeedRecursive == recursive) {
 					speed, recursive = llm.Standard, false
 				}
-				if a.forkSession {
-					if journal, ok := a.persister.(*store.Journal); ok {
-						result.Err = journal.Append(store.Record{
-							Type:               store.RecordForkSpeed,
-							ForkSpeed:          speed,
-							ForkSpeedRecursive: recursive,
-						})
-					}
-				}
-				if result.Err == nil {
-					a.sessSpeedMode, a.sessSpeedRecursive = speed, recursive
-				}
-				result.SpeedMode = a.sessSpeedMode
-				result.Recursive = a.sessSpeedRecursive
+				runtime.Speed, runtime.SpeedRecursive = speed, recursive
+				result.Err = a.applyConfigurationMutation(&journalMutation{runtime: &runtime})
+				result.SpeedMode = a.settings.Speed
+				result.Recursive = a.settings.SpeedRecursive
 			}
 			event.Response <- result
 
@@ -1405,9 +1390,9 @@ func (a *Agent) operationalRunning() (b bool) {
 }
 
 func (a *Agent) effectiveEffort() llm.Effort {
-	effort := a.sessEffort
+	effort := a.settings.Inference.Effort
 	if effort == "" {
-		effort = a.model.Effort
+		effort = a.settings.Inference.Model.Effort
 	}
 	return llm.Clamp(effort, a.caps)
 }
@@ -1416,10 +1401,10 @@ func (a *Agent) effectiveBudget() int {
 	if !a.caps.SupportsBudget {
 		return 0
 	}
-	if a.sessThinkingBudget != 0 {
-		return a.sessThinkingBudget
+	if budget := a.settings.Inference.ThinkingBudget; budget != 0 {
+		return budget
 	}
-	return a.model.ThinkingBudget
+	return a.settings.Inference.Model.ThinkingBudget
 }
 
 func decodeRate(u llm.Usage, elapsed time.Duration) float64 {
@@ -1440,21 +1425,21 @@ func (a *Agent) statusTelemetry() (float64, float64) {
 }
 
 func (a *Agent) effectiveSpeedMode() llm.SpeedMode {
-	if !a.model.SupportsSpeedMode(a.sessSpeedMode) {
+	if !a.settings.Inference.Model.SupportsSpeedMode(a.settings.Speed) {
 		return llm.Standard
 	}
-	return a.sessSpeedMode
+	return a.settings.Speed
 }
 
 func (a *Agent) speedRecursive() bool {
-	return a.sessSpeedRecursive && a.model.SupportsSpeedMode(a.sessSpeedMode)
+	return a.settings.SpeedRecursive && a.settings.Inference.Model.SupportsSpeedMode(a.settings.Speed)
 }
 
 func (a *Agent) recursiveSpeedMode() llm.SpeedMode {
-	if !a.sessSpeedRecursive {
+	if !a.settings.SpeedRecursive {
 		return llm.Standard
 	}
-	return a.sessSpeedMode
+	return a.settings.Speed
 }
 
 // newTurnInput fills the inference fields
@@ -1463,9 +1448,9 @@ func (a *Agent) recursiveSpeedMode() llm.SpeedMode {
 func (a *Agent) newTurnInput() turnInput {
 	return turnInput{
 		harnessContext:     a.harnessContext,
-		model:              *a.model,
+		model:              a.settings.Inference.Model,
 		provider:           a.provider,
-		systemPrompt:       a.systemPrompt,
+		systemPrompt:       a.settings.Inference.SystemPrompt,
 		contextConfig:      a.contextConfig,
 		view:               a.view,
 		tools:              toolDefsFor(a.tools),
@@ -1477,12 +1462,12 @@ func (a *Agent) newTurnInput() turnInput {
 }
 
 func (a *Agent) snapshotRuntimeStatus() RuntimeStatus {
-	model := *a.model
+	model := a.settings.Inference.Model
 	fill, rate := a.statusTelemetry()
 	return RuntimeStatus{
 		Model:              model,
 		Sampling:           a.provider.Sampling(),
-		SystemProfile:      a.systemProfile,
+		SystemProfile:      a.settings.SystemProfile,
 		ReasoningCaps:      cloneCaps(a.caps),
 		SpeedMode:          a.effectiveSpeedMode(),
 		SpeedRecursive:     a.speedRecursive(),
@@ -1493,8 +1478,8 @@ func (a *Agent) snapshotRuntimeStatus() RuntimeStatus {
 		Compactions:        a.telemetry.compactions,
 		Compaction:         a.compactionStatus,
 		CompactionSetting:  a.compactionThreshold(),
-		SystemPrompt:       a.systemPrompt,
-		SystemPromptTokens: a.provider.EstimateTokens(a.systemPrompt),
+		SystemPrompt:       a.settings.Inference.SystemPrompt,
+		SystemPromptTokens: a.provider.EstimateTokens(a.settings.Inference.SystemPrompt),
 		agent:              a.status,
 	}
 }
@@ -1837,24 +1822,118 @@ func (a *Agent) childrenBySlug(slug string) []*Agent {
 	return matches
 }
 
-func (a *Agent) startBash(workCtx context.Context, call toolCall) error {
+func (a *Agent) publishForegroundTool(event ToolEvent, elapsed time.Duration) {
+	if a.status.state != SubagentFinalizing {
+		now := time.Now()
+		// Tool start precedes completion in lifecycle order.
+		switch event.Phase {
+		case ToolStart:
+			a.status.activeTool = activeToolCall{
+				id:        event.CallID,
+				name:      event.Name,
+				input:     slices.Clone(event.Input),
+				startedAt: event.StartedAt,
+			}
+			a.status.active = true
+			a.status.state = SubagentToolExecution
+			a.status.stateAt = now
+		case ToolDone, ToolPromoted:
+			if a.status.active && a.status.activeTool.id == event.CallID {
+				a.status.activeTool = activeToolCall{}
+				a.status.active = false
+				a.status.state = SubagentInference
+				a.status.stateAt = now
+				if event.Phase == ToolDone {
+					a.telemetry.toolTime += elapsed
+					a.telemetry.toolCalls++
+				}
+			}
+		}
+	}
+	event.Stats = statusStats(a.status)
+	a.publishEvent(Event{Kind: EventTool, Tool: event})
+}
+
+func (a *Agent) checkTaskAdmission(slug string) error {
 	if err := a.canAdmit(); err != nil {
 		return err
 	}
 	if len(a.tasks) >= taskBreadthCap {
 		return fmt.Errorf("%w (%d); wait for a running task to finish or cancel one", errTaskLimit, taskBreadthCap)
 	}
-	slug := call.bash.Background
 	if _, exists := a.tasks[slug]; exists {
 		return fmt.Errorf("%w: %q", errDuplicateTaskSlug, slug)
 	}
+	return nil
+}
+
+func (a *Agent) startBash(workCtx context.Context, call toolCall, attached *bashAttachment) error {
+	slug := call.bash.Background
+	if attached != nil {
+		if err := attached.turnCause(); err != nil {
+			return err
+		}
+		if a.current.cancelRequested {
+			return a.current.cancelCause
+		}
+	} else if err := a.checkTaskAdmission(slug); err != nil {
+		return err
+	}
 	run, cancel, stopTimeout := toolContext(workCtx, call.bash.Timeout)
-	a.tasks[slug] = &taskState{call: call, cancel: cancel}
+	task := &taskState{call: call, cancel: cancel}
+	executor := newToolExecutor(a, a.newTurnInput())
+	start := executor.toolEvent(call, ToolStart, "", completedToolCall{})
+	var exited chan struct{}
+	if attached != nil {
+		exited = make(chan struct{})
+		attached.task, attached.runDone, attached.exited = task, run.Done(), exited
+		attached.timer = time.NewTimer(bashPromotionDelay)
+		a.publishForegroundTool(start, 0)
+	} else {
+		a.tasks[slug] = task
+		a.reportTaskDelta(1)
+		a.publishEvent(Event{Kind: EventTool, Tool: start})
+	}
+	go executor.runTaskWorker(run, cancel, stopTimeout, call, exited)
+	return nil
+}
+
+// Promotion is a one-shot admission attempt. Failure leaves
+// the foreground waiter and its cancellation authority intact
+// until the worker finishes.
+func (a *Agent) promoteBash(attached *bashAttachment) bool {
+	task := attached.task
+	slug := "auto-" + task.call.id
+	if a.checkTaskAdmission(slug) != nil || len(a.childrenBySlug(slug)) != 0 || len(a.backgroundChildrenBySlug(slug)) != 0 {
+		return false
+	}
+	if a.current.cancelRequested || attached.turnCause() != nil {
+		return false
+	}
+	select {
+	case <-attached.runDone:
+		return false
+	case <-attached.exited:
+		return false
+	default:
+	}
+	task.call.bash.Background = slug
+	a.tasks[slug] = task
 	a.reportTaskDelta(1)
 	executor := newToolExecutor(a, a.newTurnInput())
-	a.publishEvent(Event{Kind: EventTool, Tool: executor.toolEvent(call, ToolStart, "", completedToolCall{})})
-	go executor.runTaskWorker(run, cancel, stopTimeout, call)
-	return nil
+	a.publishForegroundTool(executor.toolEvent(task.call, ToolPromoted, "", completedToolCall{}), 0)
+	a.appendBus(BusMessage{
+		Role:       llm.RoleSystem,
+		SenderSlug: slug,
+		Content: llm.YahHarness(fmt.Sprintf("Foreground tool_bash continued as background task %q after 60 seconds. "+
+			"Wait for its result before dependent work. The result arrives automatically. "+
+			"Use tool_task to tail or cancel it, or tool_yield if blocked.", slug)),
+	})
+	attached.reply <- completedToolCall{
+		elapsed: time.Since(task.call.started),
+		result:  tools.Result{Output: fmt.Sprintf("Command still running as background task %q. No exit status yet.", slug)},
+	}
+	return true
 }
 
 func (a *Agent) taskTail(request tools.TaskRequest) tools.TaskResponse {
@@ -1971,27 +2050,18 @@ func (a *Agent) swapModel(ctx context.Context, model *llm.Model) error {
 		return err
 	}
 	resolved.OpenRouterVariant = model.OpenRouterVariant
-	systemPrompt := a.systemPrompt
-	if a.promptPolicy != store.PromptLiteral {
-		parts, err := MainPromptParts(resolved.Personality, a.promptNames, a.standingPolicy, a.headless, a.systemProfile)
+	runtime := *a.settings
+	systemPrompt := runtime.Inference.SystemPrompt
+	if runtime.PromptPolicy != store.PromptLiteral {
+		parts, err := MainPromptParts(resolved.Personality, a.promptNames, a.standingPolicy, a.headless, runtime.SystemProfile)
 		if err != nil {
 			return err
 		}
 		systemPrompt = parts.String()
 	}
-	settings := store.InferenceSettings{
-		Model: *resolved,
-		Sampling: store.Sampling{
-			Temperature: new(resolved.Temperature),
-			TopP:        resolved.TopP,
-			TopK:        resolved.TopK,
-			MinP:        resolved.MinP,
-		},
-		Effort:         resolved.Effort,
-		ThinkingBudget: resolved.ThinkingBudget,
-		SystemPrompt:   systemPrompt,
-	}
-	if err := settings.Validate(); err != nil {
+	runtime.Inference = inferenceSettings(resolved, systemPrompt)
+	runtime.Speed, runtime.SpeedRecursive, runtime.CompactionOverride = llm.Standard, false, nil
+	if err := runtime.Validate(); err != nil {
 		return fmt.Errorf("agent: inference settings: %w", err)
 	}
 	prepared := &Agent{
@@ -2002,18 +2072,14 @@ func (a *Agent) swapModel(ctx context.Context, model *llm.Model) error {
 		ignoredProviders:        a.ignoredProviders,
 		catalog:                 a.catalog,
 	}
-	if err := prepared.prepareRuntime(ctx, settings); err != nil {
+	if err := prepared.prepareRuntime(ctx, runtime.Inference); err != nil {
 		return err
 	}
-	mutation := &journalMutation{
-		model:        &settings.Model,
-		provider:     prepared.provider,
-		caps:         prepared.caps,
-		systemPrompt: &settings.SystemPrompt,
-		response:     make(chan journalCommit, 1),
-	}
-	a.applyJournalMutation(mutation)
-	return (<-mutation.response).err
+	return a.applyConfigurationMutation(&journalMutation{
+		runtime:  &runtime,
+		provider: prepared.provider,
+		caps:     prepared.caps,
+	})
 }
 
 func cloneCaps(caps llm.Caps) llm.Caps {

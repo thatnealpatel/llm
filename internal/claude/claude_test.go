@@ -228,6 +228,7 @@ func TestValidateEffort(t *testing.T) {
 
 func TestWorkerCommand(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "not-for-cli")
+	t.Setenv("YAH_SESSION", "stale")
 	const model = "claude-sonnet-5-5"
 	for _, effort := range []string{"", "max"} {
 		t.Run(strings.ToUpper(effort)+"Effort", func(t *testing.T) {
@@ -240,7 +241,7 @@ func TestWorkerCommand(t *testing.T) {
 				Effort:             effort,
 			}
 			executable := filepath.Join(t.TempDir(), "claude")
-			cmd, metadata := workerCommand(t.Context(), in, func(_ context.Context, name string, args ...string) *exec.Cmd {
+			cmd, metadata := workerCommand(t.Context(), in, "parent", func(_ context.Context, name string, args ...string) *exec.Cmd {
 				if got, want := name, "claude"; got != want {
 					t.Errorf("command name = %q, want %q", got, want)
 				}
@@ -291,10 +292,17 @@ func TestWorkerCommand(t *testing.T) {
 					t.Errorf("effort = %q, want %q", got, want)
 				}
 			}
-			for _, entry := range cmd.Env {
+			var sessions []string
+			for _, entry := range cmd.Environ() {
 				if strings.HasPrefix(entry, "ANTHROPIC_API_KEY=") {
 					t.Errorf("environment contains filtered credential")
 				}
+				if strings.HasPrefix(entry, "YAH_SESSION=") {
+					sessions = append(sessions, entry)
+				}
+			}
+			if want := []string{"YAH_SESSION=parent"}; !slices.Equal(sessions, want) {
+				t.Errorf("session environment = %q, want %q", sessions, want)
 			}
 		})
 	}
@@ -308,7 +316,7 @@ func TestRunNotStarted(t *testing.T) {
 }
 
 func TestWorkerCommandResume(t *testing.T) {
-	_, metadata := workerCommand(t.Context(), Input{Resume: "prior"}, func(_ context.Context, name string, args ...string) *exec.Cmd {
+	_, metadata := workerCommand(t.Context(), Input{Resume: "prior"}, "", func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return &exec.Cmd{Path: name, Args: append([]string{name}, args...)}
 	})
 	index := slices.Index(metadata.Args, "--resume")
@@ -380,7 +388,7 @@ func TestNativeModels(t *testing.T) {
 		if !IsModel(selector) {
 			t.Errorf("IsModel(%q) = false, want true", selector)
 		}
-		cmd, _ := workerCommand(t.Context(), Input{Model: selector}, func(_ context.Context, name string, args ...string) *exec.Cmd {
+		cmd, _ := workerCommand(t.Context(), Input{Model: selector}, "", func(_ context.Context, name string, args ...string) *exec.Cmd {
 			return &exec.Cmd{Path: name, Args: append([]string{name}, args...)}
 		})
 		index := slices.Index(cmd.Args, "--model")

@@ -21,11 +21,11 @@ func TestBudgetPickerUnsupportedHints(t *testing.T) {
 }
 
 func TestBudgetPickerSelectUsesAgentOwner(t *testing.T) {
-	inference := testInference(nil)
+	runtime := testRuntime(nil)
 	a := newTestAgent(t, &agent.Params{
-		Inference: inference,
+		Settings: runtime,
 		Catalog: llm.NewFrozenCatalog(map[string]llm.Caps{
-			inference.Model.ModelID: {SupportsBudget: true},
+			runtime.Inference.Model.ModelID: {SupportsBudget: true},
 		}),
 	})
 	m := newOwnedTestModel(t, a, nil, "", "", Params{})

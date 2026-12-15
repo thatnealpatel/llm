@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"uuid"
+
 	"patel.codes/llm/internal/llm"
 	"patel.codes/llm/internal/store"
 	"patel.codes/llm/internal/tools"
@@ -107,7 +109,7 @@ func TestForkCancellationAndShutdownBeforeDelivery(t *testing.T) {
 		journal, before := newFinalOrderingJournal(t)
 		running := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: testInference(testModel, "system"),
+			Settings:  &store.Runtime{Inference: *testInference(testModel, "system")},
 			Persister: journal,
 		})
 		a := running.agent
@@ -156,6 +158,30 @@ func TestForkCancellationAndShutdownBeforeDelivery(t *testing.T) {
 	})
 }
 
+func TestRewindRejectsPendingInput(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		journal, before := newFinalOrderingJournal(t)
+		a := startLaneAgent(t, Params{
+			SessionID: testSessionID,
+			Settings:  &store.Runtime{Inference: *testInference(testModel, "system")},
+			Persister: journal,
+		}).agent
+		depositTestMessage(t, a, BusMessage{Role: llm.RoleSystem, Content: "undelivered"})
+		synctest.Wait()
+		if err := a.Rewind(t.Context(), 1); !errors.Is(err, ErrAdmissionBusy) {
+			t.Errorf("Rewind error = %v, want %v", err, ErrAdmissionBusy)
+		}
+		after, err := journal.Records()
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		if !reflect.DeepEqual(after, before) {
+			t.Errorf("records after rejected rewind = %#v, want unchanged %#v", after, before)
+		}
+	})
+}
+
 func TestForkCapturesConfigurationAndKeepsSourceUsable(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -164,9 +190,7 @@ func TestForkCapturesConfigurationAndKeepsSourceUsable(t *testing.T) {
 			t.Fatalf("NewStore: %v", err)
 		}
 		inference := laneInference("launch prompt")
-		journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-			Inference: *inference,
-		})
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
@@ -176,7 +200,7 @@ func TestForkCapturesConfigurationAndKeepsSourceUsable(t *testing.T) {
 		defer release()
 		a := mustNewConfigured(t, &Params{
 			SessionID: testSessionID,
-			Inference: inference,
+			Settings:  &store.Runtime{Inference: *inference},
 			Persister: journal,
 			Models:    laneModels(t),
 		}, nil, func(a *Agent) {
@@ -269,7 +293,9 @@ func TestForkCapturesConfigurationAndKeepsSourceUsable(t *testing.T) {
 		if got, want := parts.String(), edited; got != want {
 			t.Errorf("prompt parts = %q, want %q", got, want)
 		}
-		if err := fork.Append(store.Record{Type: store.RecordSystemPrompt, SystemPrompt: "branch edit"}); err != nil {
+		branched := *baseline
+		branched.Inference.SystemPrompt = "branch edit"
+		if _, err := fork.CommitRuntime(&branched, ""); err != nil {
 			t.Fatalf("branch prompt: %v", err)
 		}
 		if got, want := runtimeStatusForTest(t, a).SystemPrompt, edited; got != want {
@@ -292,6 +318,20 @@ func TestForkCapturesConfigurationAndKeepsSourceUsable(t *testing.T) {
 		}
 		if got, want := baseline.Inference.SystemPrompt, "branch edit"; got != want {
 			t.Errorf("later prompt = %q, want %q", got, want)
+		}
+		if err := fork.Rewind(rep.RewindCuts[0]); err != nil {
+			t.Fatalf("rewind fork: %v", err)
+		}
+		rep, err = fork.Replay()
+		if err != nil {
+			t.Fatalf("replay rewound fork: %v", err)
+		}
+		rewound, _, err := Resume(ResumeParams{Replay: rep, Models: laneModels(t)})
+		if err != nil {
+			t.Fatalf("resume rewound fork: %v", err)
+		}
+		if rewound.PromptPolicy != "" || rewound.Inference.SystemPrompt == edited {
+			t.Errorf("rewound fork resume = (%q, %q), want guided current guidance", rewound.PromptPolicy, rewound.Inference.SystemPrompt)
 		}
 	})
 }
@@ -318,16 +358,14 @@ func TestForkRetainsOnlyExplicitCompactionOverride(t *testing.T) {
 			t.Fatalf("NewStore: %v", err)
 		}
 		inference := laneInference("baseline prompt")
-		journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-			Inference: *inference,
-		})
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
 		models := laneModels(t)
 		source := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: inference,
+			Settings:  &store.Runtime{Inference: *inference},
 			Models:    models,
 			Persister: journal,
 		}).agent
@@ -348,11 +386,10 @@ func TestForkRetainsOnlyExplicitCompactionOverride(t *testing.T) {
 				t.Fatalf("Resume: %v", err)
 			}
 			return startLaneAgent(t, Params{
-				SessionID:   id,
-				Inference:   &baseline.Inference,
-				Models:      models,
-				Persister:   fork,
-				ForkSession: true,
+				SessionID: id,
+				Settings:  baseline,
+				Models:    models,
+				Persister: fork,
 			})
 		}
 		assertBranch := func(stage string, from *Agent, model *llm.Model, override *int, threshold int) *laneRunningAgent {
@@ -370,11 +407,7 @@ func TestForkRetainsOnlyExplicitCompactionOverride(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s Replay: %v", stage, err)
 			}
-			captured := replay.Records[len(replay.Records)-1].ForkRuntime
-			if captured == nil {
-				t.Fatalf("%s fork runtime is missing", stage)
-			}
-			if got := captured.CompactionOverride; (got == nil) != (override == nil) {
+			if got := replay.Runtime.CompactionOverride; (got == nil) != (override == nil) {
 				t.Errorf("%s fork runtime has override = %t, want %t", stage, got != nil, override != nil)
 			} else if got != nil && *got != *override {
 				t.Errorf("%s fork runtime override = %d, want %d tokens", stage, *got, *override)
@@ -439,9 +472,7 @@ func TestForkAnnouncementLifecycle(t *testing.T) {
 			t.Fatalf("NewStore: %v", err)
 		}
 		inference := laneInference("system")
-		journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-			Inference: *inference,
-		})
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
@@ -449,7 +480,7 @@ func TestForkAnnouncementLifecycle(t *testing.T) {
 		client := testClient(t, scriptHandler{complete: provider.respond})
 		source := startLaneAgent(t, Params{
 			SessionID:  testSessionID,
-			Inference:  inference,
+			Settings:   &store.Runtime{Inference: *inference},
 			Persister:  journal,
 			HTTPClient: client,
 		}).agent
@@ -488,11 +519,10 @@ func TestForkAnnouncementLifecycle(t *testing.T) {
 				t.Fatalf("Resume: %v", err)
 			}
 			child := startLaneAgent(t, Params{
-				SessionID:   id,
-				Inference:   &baseline.Inference,
-				Persister:   childJournal,
-				ForkSession: true,
-				HTTPClient:  client,
+				SessionID:  id,
+				Settings:   baseline,
+				Persister:  childJournal,
+				HTTPClient: client,
 			}).agent
 			synctest.Wait()
 			if got, want := len(provider.Requests()), before; got != want {
@@ -532,59 +562,201 @@ func TestForkAnnouncementLifecycle(t *testing.T) {
 			t.Fatalf("source Replay: %v", err)
 		}
 		for _, record := range replay.Records {
-			if record.Type == store.RecordForkRuntime {
-				t.Errorf("source record type = %q, want no fork transition", record.Type)
+			if record.Announcement != "" {
+				t.Errorf("source has fork announcement at sequence %d, want none", record.Seq)
 			}
 		}
 	})
 }
 
-func TestForkRuntimeFoldsLaterModelConfiguration(t *testing.T) {
+func TestRuntimeRestoredFromActiveJournal(t *testing.T) {
 	t.Parallel()
-	initial := store.ForkRuntime{
-		Inference:      *laneInference("captured"),
-		Speed:          llm.Fast,
-		SpeedRecursive: true,
-	}
-	model := *laneModel()
-	model.Effort = llm.EffortMedium
-	model.ThinkingBudget = 123
-	rep := &store.Replay{Origin: &store.Origin{Cause: store.CauseFork}, Records: []store.Record{
-		{Type: store.RecordForkRuntime, ForkRuntime: &initial},
-		{Type: store.RecordSystemPrompt, SystemPrompt: "before swap"},
-		{
-			Type:         store.RecordModelResolved,
-			Model:        &model,
-			SystemPrompt: "swap prompt",
-		},
-		{Type: store.RecordThinkingBudget, ThinkingBudget: 456},
-		{Type: store.RecordEffort, Effort: llm.EffortHigh},
-	}}
-	got, _ := forkRuntime(rep)
-	if got.Inference.SystemPrompt != "swap prompt" || got.Speed != llm.Standard || got.SpeedRecursive || got.Inference.ThinkingBudget != 456 || got.Inference.Effort != llm.EffortHigh {
-		t.Errorf("folded runtime = %+v, want swapped prompt, standard speed, budget 456 and high effort", got)
-	}
-	rep.Records = append(rep.Records, store.Record{
-		Type:               store.RecordForkSpeed,
-		ForkSpeed:          llm.UltraFast,
-		ForkSpeedRecursive: true,
+	synctest.Test(t, func(t *testing.T) {
+		journals, err := store.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		models := laneModels(t)
+		provider := &laneProvider{}
+		client := testClient(t, scriptHandler{complete: provider.respond})
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *laneInference("")})
+		if err != nil {
+			t.Fatalf("CreateMain: %v", err)
+		}
+		start := func(id string, j *store.Journal) *Agent {
+			t.Helper()
+			replay, err := j.Replay()
+			if err != nil {
+				t.Fatalf("Replay: %v", err)
+			}
+			baseline, _, err := Resume(ResumeParams{Replay: replay, Models: models})
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			return startLaneAgent(t, Params{
+				SessionID:  id,
+				Settings:   baseline,
+				Persister:  j,
+				Models:     models,
+				HTTPClient: client,
+			}).agent
+		}
+		lastCut := func(j *store.Journal) uint64 {
+			t.Helper()
+			replay, err := j.Replay()
+			if err != nil {
+				t.Fatalf("Replay: %v", err)
+			}
+			return replay.RewindCuts[len(replay.RewindCuts)-1]
+		}
+		// check resumes a copy of j kept through cut and compares the model and
+		// effort of its first inference request.
+		check := func(stage string, j *store.Journal, through uint64, wantModel *llm.Model, wantEffort llm.Effort) {
+			t.Helper()
+			id := uuid.NewV7().String()
+			copied, err := j.PublishRewind(through, id)
+			if err != nil {
+				t.Fatalf("%s PublishRewind(%d): %v", stage, through, err)
+			}
+			a := start(id, copied)
+			before := len(provider.Requests())
+			if _, err := a.Chat(t.Context(), "probe"); err != nil {
+				t.Fatalf("%s Chat: %v", stage, err)
+			}
+			requests := provider.Requests()
+			if len(requests) != before+1 {
+				t.Fatalf("%s requests = %d, want %d", stage, len(requests), before+1)
+			}
+			model, effort := runtimeStatusForTest(t, a).Model.ModelID, requests[before].ReasoningEffort
+			if model != wantModel.ModelID || effort != wantEffort {
+				t.Errorf("%s first request = (%s, %q), want (%s, %q)", stage, model, effort, wantModel.ModelID, wantEffort)
+			}
+		}
+
+		source := start(testSessionID, journal)
+		if _, err := source.Chat(t.Context(), "one"); err != nil {
+			t.Fatalf("Chat one: %v", err)
+		}
+		cutOne := lastCut(journal)
+		large := llm.OCGLM53
+		response := make(chan error, 1)
+		if err := source.Ask(t.Context(), &ModelSwapRequest{Model: large, Response: response}); err != nil {
+			t.Fatalf("Ask swap: %v", err)
+		}
+		if err := <-response; err != nil {
+			t.Fatalf("swap: %v", err)
+		}
+		cutSwap := lastCut(journal)
+		if _, err := source.Chat(t.Context(), "two"); err != nil {
+			t.Fatalf("Chat two: %v", err)
+		}
+		if err := source.Ask(t.Context(), &EffortRequest{Effort: llm.EffortHigh, Response: response}); err != nil {
+			t.Fatalf("Ask effort: %v", err)
+		}
+		if err := <-response; err != nil {
+			t.Fatalf("effort: %v", err)
+		}
+		cutHigh := lastCut(journal)
+		if _, err := source.Chat(t.Context(), "three"); err != nil {
+			t.Fatalf("Chat three: %v", err)
+		}
+		synctest.Wait()
+
+		launch := laneModel()
+		check("PlainResume", journal, lastCut(journal), large, llm.EffortHigh)
+		check("RewindBeforeEffort", journal, cutSwap, large, large.Effort)
+		check("RewindThroughEffort", journal, cutHigh, large, llm.EffortHigh)
+		check("RewindBeforeSwap", journal, cutOne, launch, llm.EffortLow)
+
+		id, err := source.Fork(t.Context())
+		if err != nil {
+			t.Fatalf("Fork: %v", err)
+		}
+		fork, err := journals.OpenMain(id)
+		if err != nil {
+			t.Fatalf("OpenMain fork: %v", err)
+		}
+		check("ForkResume", fork, lastCut(fork), large, llm.EffortHigh)
+		check("ForkRewindBeforeForkPoint", fork, cutSwap, large, large.Effort)
+
+		if err := fork.Rewind(cutSwap); err != nil {
+			t.Fatalf("Rewind fork: %v", err)
+		}
+		branch := start(id, fork)
+		if _, err := branch.Chat(t.Context(), "branch work"); err != nil {
+			t.Fatalf("Chat branch: %v", err)
+		}
+		cutWork := lastCut(fork)
+		if err := branch.Ask(t.Context(), &EffortRequest{Effort: llm.EffortMedium, Response: response}); err != nil {
+			t.Fatalf("Ask branch effort: %v", err)
+		}
+		if err := <-response; err != nil {
+			t.Fatalf("branch effort: %v", err)
+		}
+		check("AfterNewWork", fork, lastCut(fork), large, llm.EffortMedium)
+		synctest.Wait()
+		if err := fork.Rewind(cutWork); err != nil {
+			t.Fatalf("second Rewind fork: %v", err)
+		}
+		check("SecondRewindDiscardsAbandoned", fork, lastCut(fork), large, large.Effort)
 	})
-	got, _ = forkRuntime(rep)
-	if got.Speed != llm.UltraFast || !got.SpeedRecursive {
-		t.Errorf("speed = %v, recursive = %t, want %v, true", got.Speed, got.SpeedRecursive, llm.UltraFast)
-	}
-	rep.Origin.Cause = store.CauseRewind
-	if _, captured := forkRuntime(rep); captured {
-		t.Errorf("rewind captured = %t, want false", captured)
-	}
 }
 
-func TestForkIdleAfterYield(t *testing.T) {
+func TestYieldBlocksForkButNotRewind(t *testing.T) {
 	t.Parallel()
-	a := &Agent{phase: ownerAccepting, latestOutcome: TurnYielded}
-	if got, want := a.forkIdle(), false; got != want {
-		t.Errorf("forkIdle = %t, want %t", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		journals, err := store.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		inference := laneInference("system")
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
+		if err != nil {
+			t.Fatalf("CreateMain: %v", err)
+		}
+		call := llm.ToolCall{
+			ID:    "yield",
+			Name:  yieldName,
+			Input: jsontext.Value(`{}`),
+		}
+		provider := &fakeProvider{responses: []*llm.Response{{
+			ToolCalls: []llm.ToolCall{call},
+			Message:   llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}},
+		}}}
+		a := startLaneAgent(t, Params{
+			SessionID:  testSessionID,
+			Settings:   &store.Runtime{Inference: *inference},
+			Persister:  journal,
+			HTTPClient: testClient(t, scriptHandler{complete: provider.respond}),
+			Tools:      []tools.Tool{namedYieldTestTool(tools.TaskName)},
+		}).agent
+		result, err := a.Chat(t.Context(), "wait")
+		if err != nil {
+			t.Fatalf("Chat: %v", err)
+		}
+		if got, want := result.Outcome, TurnYielded; got != want {
+			t.Fatalf("outcome = %v, want %v", got, want)
+		}
+		synctest.Wait()
+		if _, err := a.Fork(t.Context()); !errors.Is(err, ErrAdmissionBusy) {
+			t.Errorf("Fork after yield error = %v, want %v", err, ErrAdmissionBusy)
+		}
+		// A journal rejection must leave the owner open.
+		if err := a.Rewind(t.Context(), 99); !errors.Is(err, store.ErrBoundary) {
+			t.Errorf("Rewind(99) error = %v, want %v", err, store.ErrBoundary)
+		}
+		if err := a.Rewind(t.Context(), 1); err != nil {
+			t.Fatalf("Rewind after yield: %v", err)
+		}
+		<-a.Done()
+		replay, err := journal.Replay()
+		if err != nil {
+			t.Fatalf("Replay: %v", err)
+		}
+		if got := len(replay.Messages); got != 0 {
+			t.Errorf("active messages after rewind = %d, want 0", got)
+		}
+	})
 }
 
 func TestLiteralModelSwapAndLiveFork(t *testing.T) {
@@ -604,17 +776,14 @@ func TestLiteralModelSwapAndLiveFork(t *testing.T) {
 				}
 				inference := laneInference("initial")
 				inference.SystemPrompt = tt.text
-				journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-					Inference:    *inference,
-					PromptPolicy: store.PromptLiteral,
-				})
+				runtime := &store.Runtime{Inference: *inference, PromptPolicy: store.PromptLiteral}
+				journal, err := journals.CreateMain(testSessionID, *runtime)
 				if err != nil {
 					t.Fatalf("CreateMain: %v", err)
 				}
 				running := startLaneAgent(t, Params{
 					SessionID:      testSessionID,
-					Inference:      inference,
-					PromptPolicy:   store.PromptLiteral,
+					Settings:       runtime,
 					Persister:      journal,
 					StandingPolicy: "must not append",
 				})
@@ -642,19 +811,6 @@ func TestLiteralModelSwapAndLiveFork(t *testing.T) {
 					replay, err := journal.Replay()
 					if err != nil {
 						t.Fatalf("Replay: %v", err)
-					}
-					found := false
-					for _, record := range replay.Records {
-						if record.Type != store.RecordModelResolved {
-							continue
-						}
-						found = true
-						if got, want := record.SystemPrompt, tt.text; got != want {
-							t.Errorf("persisted model prompt = %q, want %q", got, want)
-						}
-					}
-					if !found {
-						t.Errorf("model record found = %t, want true", found)
 					}
 					baseline, parts, err := Resume(ResumeParams{
 						Replay: replay,

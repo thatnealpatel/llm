@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,7 +168,7 @@ func TestEditDiagnostics(t *testing.T) {
 			path := seedFile(t, test.content)
 			res := editWith(t, path, []map[string]string{{"old": test.old, "new": "x"}})
 			wantEditError(t, res, test.code)
-			if !strings.Contains(res.Error.Error(), test.want) { //yah:exempt errprose: Whitespace mismatch and ambiguity details must remain visible beyond the structured error code.
+			if !strings.Contains(res.Error.Error(), test.want) {
 				t.Errorf("error = %q, want substring %q", res.Error, test.want)
 			}
 			if got, want := readBack(t, path), test.content; got != want {
@@ -208,5 +209,45 @@ func TestEditUsesScopeRoot(t *testing.T) {
 	}
 	if got, want := readBack(t, path), "after"; got != want {
 		t.Errorf("content = %q, want %q", got, want)
+	}
+}
+
+func TestEditLineSummary(t *testing.T) {
+	for _, tt := range []struct{ name, before, old, new, want string }{
+		{"SeparateBlocks", "--gone\nkeep\nend\n", "--gone\nkeep\n", "keep\n++added\n", "+1 -1 ~0"},
+		{"SplitLine", "ac\nd\ne\nf\ng\nh\n", "a", "a\n", "+1 -0 ~1"},
+		{"AtEOF", "a\nb\nc\nd\ne\nf\n", "f\n", "", "+0 -1 ~0"},
+		{"Omitted", "x\n", "x", strings.Repeat("y", maxEditOutput) + "\nz", "+1 -0 ~1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := seedFile(t, tt.before)
+			result := editWith(t, path, []map[string]string{{"old": tt.old, "new": tt.new}})
+			if result.Error != nil {
+				t.Fatal(result.Error)
+			}
+			input := jsontext.Value(`{"path":"file.txt"}`)
+			if got, want := (editFormatter{}).Summary(input, result.Output), "file.txt · "+tt.want; got != want {
+				t.Errorf("summary = %q, want %q; output = %q", got, want, result.Output)
+			}
+		})
+	}
+}
+
+func TestEditSummaryBeyondPreview(t *testing.T) {
+	var (
+		source strings.Builder
+		edits  []map[string]string
+	)
+	for i := range 17 {
+		line := fmt.Sprintf("line %d\n", i)
+		source.WriteString(line + strings.Repeat("keep\n", 10))
+		edits = append(edits, map[string]string{"old": line, "new": "changed\n"})
+	}
+	result := editWith(t, seedFile(t, source.String()), edits)
+	if result.Error != nil {
+		t.Fatal(result.Error)
+	}
+	if got, want := (editFormatter{}).Summary(jsontext.Value(`{"path":"file.txt"}`), result.Output), "file.txt · +0 -0 ~17"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
 	}
 }

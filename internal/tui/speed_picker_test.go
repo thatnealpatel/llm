@@ -25,7 +25,7 @@ func TestSpeedPickerToggle(t *testing.T) {
 		MaxOutputTokens: 1024,
 		ContextWindow:   8192,
 	}
-	a := newTestAgent(t, &agent.Params{Inference: testInference(&sol), Catalog: llm.NewFrozenCatalog(map[string]llm.Caps{sol.ModelID: {}})})
+	a := newTestAgent(t, &agent.Params{Settings: testRuntime(&sol), Catalog: llm.NewFrozenCatalog(map[string]llm.Caps{sol.ModelID: {}})})
 	m := newOwnedTestModel(t, a, nil, "", "", Params{})
 	m.busy = true
 	openTestSpeedPicker(t, &m)

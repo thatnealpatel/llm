@@ -88,7 +88,15 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return err
 	}
 	if len(args) == 1 && args[0] == claude.HookCommand {
-		return claude.Hook(stdin, stdout)
+		return claude.Hook(stdin, stdout, func(id string) error {
+			if err := store.ValidateSessionID(id); err != nil {
+				return err
+			}
+			if err := security.InitializePaths(); err != nil {
+				return err
+			}
+			return markSessionWorkspacesForReap(managedJJRoot(), id)
+		})
 	}
 	if len(args) > 0 && args[0] == "restart" {
 		return restart(ctx, args[1:], stderr)
@@ -248,17 +256,24 @@ func optionFlags(options *Options) *flag.FlagSet {
 
 const systemPromptHelp = `
 System prompt files:
-  Put <!-- yah:template --> alone on the first line of a file to render the
-  rest as a Go text/template. Each file opts in independently: the global
-  ~/.config/yah/system.md, the project system.md opened by yah edit, and
-  custom /system profiles in ~/.config/yah/sys/*.md. Unmarked files and the
-  -append and -replace inputs are literal. Standing files are evaluated at
-  startup. The global host policy also applies to workers, rendered with
-  .Headless=true. Project policy and -append apply only to the main agent.
-  Custom profiles render as behavior sections when the main prompt is
-  built. Resuming a snapshot created with /fork uses its recorded prompt.
-  The -fork flag instead forks at a point in session history and rebuilds
-  non-literal prompts from current files.
+  Put <!-- yah:template --> alone on the first line of a standing file to
+  render the rest as a Go text/template. Each file opts in independently:
+  the global ~/.config/yah/system.md and the project system.md opened by
+  yah edit. Unmarked standing files and the -append and -replace inputs
+  are literal. Standing files are evaluated at startup. The global host
+  policy also applies to workers, rendered with .Headless=true. Project
+  policy and -append apply only to the main agent.
+
+  /system selects bare profile names from
+  ~/y/lib/internal/cortex/templates/profiles/*.md. This catalog replaces
+  the shipped profiles; a missing directory uses the shipped catalog.
+  A missing or unusable default falls back to the entire shipped catalog.
+  Profiles are standalone Go text/template bodies, loaded at startup
+  along with all experiment selections and rendered when the main
+  prompt is built. The dogfood profile adds to default; other
+  profiles replace default. Resuming a snapshot created with /fork uses its recorded
+  prompt. The -fork flag instead forks at a point in session history and
+  rebuilds non-literal prompts from current files.
 
   Template variables:
     .Headless  True for noninteractive main agents and all workers.
@@ -444,7 +459,7 @@ func run(ctx context.Context, options Options, stdin io.Reader, stdout, stderr i
 		input += "\n\nReturn the final answer as one JSON value matching this schema, without Markdown or other text:\n" + *options.JSONSchema
 		output = &answer
 	}
-	argv, err := runSession(ctx, options, &Params{
+	err = runSession(ctx, options, &Params{
 		Input:       input,
 		Output:      output,
 		Diagnostics: stderr,
@@ -460,16 +475,6 @@ func run(ctx context.Context, options Options, stdin io.Reader, stdout, stderr i
 	})
 	if err != nil {
 		return err
-	}
-	if argv != nil {
-		// Successful exec does not run defers.
-		// Session cleanup has already finished;
-		// exec closes the close-on-exec lock
-		// descriptor.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return syscall.Exec(argv[0], argv, os.Environ())
 	}
 	if options.JSONSchema != nil {
 		return writeJSONAnswer(stdout, answer.Bytes())
@@ -498,7 +503,7 @@ func claimSession(root, id string) (*os.File, error) {
 	return lockSession(dir, id)
 }
 
-func runSession(ctx context.Context, options Options, params *Params) (_ []string, err error) {
+func runSession(ctx context.Context, options Options, params *Params) (err error) {
 	var flushLogs func() error
 	defer func() {
 		if reapErr := markSessionWorkspacesForReap(managedJJRoot(), params.SessionID); reapErr != nil {
@@ -511,12 +516,12 @@ func runSession(ctx context.Context, options Options, params *Params) (_ []strin
 	_, openErr := store.Open(security.SessionsDir, params.SessionID)
 	fresh := errors.Is(openErr, store.ErrNotFound)
 	if openErr != nil && !fresh {
-		return nil, fmt.Errorf("open session store: %w", openErr)
+		return fmt.Errorf("open session store: %w", openErr)
 	}
 	if fresh {
 		params.Model, err = resolveModel(params.Models, options.Model, llm.Effort(options.Effort))
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if options.Fork != "" {
@@ -526,36 +531,52 @@ func runSession(ctx context.Context, options Options, params *Params) (_ []strin
 
 	flushLogs, err = initLog(ctx, security.SessionLocalLog, params.Services.logsURL)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	slog.Info("yah: starting")
-
-	forkReq, err := start(ctx, params)
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if forkReq != nil {
-		spec := fmt.Sprintf("%s@%d", forkReq.SourceSession, forkReq.ThroughSeq)
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, fmt.Errorf("yah: os.Executable: %w", err)
+	if err := cortex.LoadPrompts(home); err != nil {
+		return err
+	}
+	if err := agent.LoadCommandPrompts(home); err != nil {
+		return err
+	}
+
+	// Each rewind reopens the session in
+	// this process, under the same lock
+	// and without reaping its workspaces.
+	// A committed rewind leaves a session
+	// to resume even if reopening fails.
+	rewound := false
+	for {
+		var rewind *tui.Rewind
+		rewind, err = start(ctx, params)
+		rewound = rewound || rewind != nil
+		if rewind == nil || err != nil {
+			break
 		}
-		argv := []string{exe}
-		if options.Append != nil {
-			argv = append(argv, "-append", *options.Append)
-		}
-		argv = append(argv, "-fork", spec)
-		slog.Info("yah: exec fork", "argv", argv)
-		return argv, nil
+		slog.Info("yah: reopen after rewind", "through", rewind.Through)
+		params.Resume = true
+		params.Prefill = rewind.Prefill
+		// -replace applies at launch. The
+		// journal keeps it unless the rewind
+		// discarded it.
+		params.Replace = nil
+	}
+	if err != nil && !rewound {
+		return err
 	}
 	hintOutput := params.Output
 	if params.Headless {
 		hintOutput = params.Diagnostics
 	}
-	if _, err := io.WriteString(hintOutput, "yah -r "+params.SessionID+"\n"); err != nil {
-		return nil, fmt.Errorf("write resume hint: %w", err)
+	if _, hintErr := io.WriteString(hintOutput, "yah -r "+params.SessionID+"\n"); hintErr != nil {
+		return errors.Join(err, fmt.Errorf("write resume hint: %w", hintErr))
 	}
-	return nil, nil
+	return err
 }
 
 func publishFork(root string, spec forkSpec) (string, *os.File, error) {
@@ -639,7 +660,7 @@ type Params struct {
 	emergencyExit func()
 }
 
-func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err error) {
+func start(ctx context.Context, params *Params) (result *tui.Rewind, err error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("resolve working directory: %w", err)
@@ -709,7 +730,7 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	}
 	var (
 		replay      *store.Replay
-		baseline    store.RuntimeBaseline
+		runtime     *store.Runtime
 		promptParts *cortex.Parts
 	)
 	if fresh {
@@ -720,14 +741,20 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 				return nil, err
 			}
 		}
-		baseline = store.RuntimeBaseline{Inference: inferenceSettings(params.Model, promptParts.String()), Curator: curator}
+		if fastMode != llm.Standard && !params.Model.SupportsSpeedMode(fastMode) {
+			return nil, fmt.Errorf("%w: %s", agent.ErrFastUnavailable, params.Model.ModelID)
+		}
+		runtime = &store.Runtime{
+			Inference:      inferenceSettings(params.Model, promptParts.String()),
+			Speed:          fastMode,
+			SpeedRecursive: fastRecursive,
+		}
 	} else {
 		replay, err = conv.Replay()
 		if err != nil {
 			return nil, fmt.Errorf("replay session: %w", err)
 		}
-		baseline, promptParts, err = agent.Resume(agent.ResumeParams{
-			Curator:          curator,
+		runtime, promptParts, err = agent.Resume(agent.ResumeParams{
 			Replay:           replay,
 			PromptNames:      toolNames,
 			StandingPolicy:   standingPolicy,
@@ -739,22 +766,15 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 			return nil, err
 		}
 	}
-	promptParts, err = applyPromptOptions(conv, &baseline, promptParts, params.Append, params.Replace)
+	promptParts, err = applyPromptOptions(conv, runtime, promptParts, params.Append, params.Replace)
 	if err != nil {
 		return nil, err
 	}
-	if fastMode != llm.Standard && !baseline.Inference.Model.SupportsSpeedMode(fastMode) {
-		return nil, fmt.Errorf("%w: %s", agent.ErrFastUnavailable, baseline.Inference.Model.ModelID)
-	}
 	if fresh {
-		conv, err = sessionStore.CreateMain(params.SessionID, baseline)
+		conv, err = sessionStore.CreateMain(params.SessionID, *runtime)
 		if err != nil {
 			return nil, fmt.Errorf("create session baseline: %w", err)
 		}
-	}
-	if fastMode != llm.Standard {
-		baseline.ForkSpeed = fastMode
-		baseline.ForkSpeedRecursive = fastRecursive
 	}
 	var (
 		initialRecords []store.Record
@@ -774,13 +794,8 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	a, err := agent.New(agentCtx, &agent.Params{
 		FeedbackURL:      params.Services.retrievalURL + "/feedback",
 		ClaudeQuotaURL:   claudeQuotaURL,
-		Inference:        &baseline.Inference,
-		PromptPolicy:     baseline.PromptPolicy,
-		SystemProfile:    baseline.SystemProfile,
-		ForkSession:      replay != nil && replay.Origin != nil && replay.Origin.Cause == store.CauseFork,
-		SpeedMode:        baseline.ForkSpeed,
-		SpeedRecursive:   baseline.ForkSpeedRecursive,
-		Curator:          baseline.Curator,
+		Settings:         runtime,
+		Curator:          curator,
 		HTTPClient:       &http.Client{},
 		Tools:            toolSet,
 		InitialRecords:   initialRecords,
@@ -858,6 +873,10 @@ func start(ctx context.Context, params *Params) (result *tui.ForkRequest, err er
 	} else {
 		result, err = uiSession.Run(ctx)
 	}
+	if result != nil {
+		// The rewound owner has already closed.
+		cancelAgent(agent.ErrClosed)
+	}
 	return result, err
 }
 
@@ -889,21 +908,23 @@ func shutdownSessionAgent(agentCtx context.Context, a *agent.Agent, agentDone <-
 	}
 }
 
-func applyPromptOptions(journal *store.Journal, baseline *store.RuntimeBaseline, parts *cortex.Parts, appendText, replacement *string) (*cortex.Parts, error) {
-	if appendText != nil && (replacement != nil || baseline.PromptPolicy == store.PromptLiteral) {
+func applyPromptOptions(journal *store.Journal, runtime *store.Runtime, parts *cortex.Parts, appendText, replacement *string) (*cortex.Parts, error) {
+	if appendText != nil && (replacement != nil || runtime.PromptPolicy == store.PromptLiteral) {
 		return nil, errPromptAppend
 	}
 	if replacement == nil {
 		return parts, nil
 	}
+	replaced := *runtime
+	replaced.Inference.SystemPrompt = *replacement
+	replaced.PromptPolicy = store.PromptLiteral
+	replaced.SystemProfile = ""
 	if journal != nil {
-		if err := journal.AppendSystemPromptPolicy(*replacement, store.PromptLiteral); err != nil {
+		if _, err := journal.CommitRuntime(&replaced, ""); err != nil {
 			return nil, fmt.Errorf("persist replacement prompt: %w", err)
 		}
 	}
-	baseline.Inference.SystemPrompt = *replacement
-	baseline.PromptPolicy = store.PromptLiteral
-	baseline.SystemProfile = ""
+	*runtime = replaced
 	return &cortex.Parts{Base: *replacement}, nil
 }
 
@@ -1070,9 +1091,6 @@ func buildTools(sessionID string, d *buildToolsDeps) []tools.Tool {
 		return nil
 	}
 	bash := tools.BashTool()
-	bash.PrepareLakeBuild = func(ctx context.Context, dir string) error {
-		return yfs.PrepareWorkspaceLake(ctx, security.HomeDir, dir)
-	}
 	if os.Getenv("YAH_BASH_ONLY") == "1" {
 		return []tools.Tool{bash, tools.TaskTool()}
 	}

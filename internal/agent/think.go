@@ -120,7 +120,7 @@ func (thinkFormatter) Summary(input jsontext.Value, _ string) string {
 	if err := json.Unmarshal(input, &in); err != nil {
 		return ""
 	}
-	return fmt.Sprintf("sys: %d tokens · msg: %d tokens", cortex.EstimateTokens(in.SystemPrompt), cortex.EstimateTokens(in.Message))
+	return fmt.Sprintf("system: %d tokens · message: %d tokens", cortex.EstimateTokens(in.SystemPrompt), cortex.EstimateTokens(in.Message))
 }
 
 func (t *thinkTool) run(ctx context.Context, raw jsontext.Value) tools.Result {
@@ -235,7 +235,7 @@ func (t *thinkTool) completeAstra(ctx context.Context, in thinkInput) (*llm.Resp
 		SystemPrompt:   in.SystemPrompt,
 	}
 	oneshot, err := New(ctx, &Params{
-		Inference:        &inference,
+		Settings:         &store.Runtime{Inference: inference},
 		Models:           t.models,
 		Catalog:          t.catalog,
 		Tools:            nil,

@@ -46,6 +46,7 @@ import (
 	"patel.codes/llm/internal/cortex"
 	"patel.codes/llm/internal/llm"
 	"patel.codes/llm/internal/proxy"
+	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/supermarket"
 	"patel.codes/llm/internal/tools"
 	"patel.codes/llm/internal/yetwork"
@@ -100,12 +101,13 @@ type Params struct {
 	OnInteractiveExit func(InteractiveExit)
 }
 
-// ForkRequest decouples rewind selection
-// from process replacement so the TUI
-// does not own exec.
-type ForkRequest struct {
-	SourceSession string // UUID of the session being forked
-	ThroughSeq    uint64 // validated physical complete-unit boundary
+// Rewind reports that the agent rewound
+// the session journal and closed. The
+// caller reopens the session from the
+// journal and prefills the input.
+type Rewind struct {
+	Through uint64
+	Prefill string
 }
 
 // Session owns one terminal program and
@@ -339,10 +341,9 @@ func (s *Session) Working() bool { return s.lifecycle.working.Load() }
 
 // Live is the reducer state that the journal does not hold.
 type Live struct {
-	Response   string
-	BugPending bool
-	BTWPending bool
-	Queued     []string
+	Response       string
+	PrivatePending string
+	Queued         []string
 	// Notice is the progress of a cancellation.
 	Notice string
 	// Overlay names the open overlay. Picker
@@ -436,21 +437,21 @@ func (s *Session) cancelTurn(ctx context.Context) {
 	requestTurnCancellation(cancelCtx, s.agent, id)
 }
 
-// Run blocks until the user quits or Terminate is called. Terminate
-// may be called before Run. Run may be called once. If the
-// process continues after any OnInteractiveExit hook, Run closes
-// admission, waits for accepted operations, and requests and
-// awaits acknowledgment of cancellation of the exact TUI-admitted
-// turn when one exists. It neither waits for the turn's terminal
-// completion nor shuts down the Agent; the caller owns bounded
-// Agent shutdown and draining. A non-nil *ForkRequest means the
-// caller must exec into the forked process.
-func (s *Session) Run(ctx context.Context) (*ForkRequest, error) {
-	fork, _, err := s.run(ctx)
-	return fork, err
+// Run blocks until the user quits or Terminate is called.
+// Terminate may be called before Run. Run may be called once.
+// If the process continues after any OnInteractiveExit hook,
+// Run closes admission, waits for accepted operations, and
+// requests and awaits acknowledgment of cancellation of the
+// exact TUI-admitted turn when one exists. It neither waits
+// for the turn's terminal completion nor shuts down the
+// Agent; the caller owns bounded Agent shutdown and draining.
+// A non-nil *Rewind means the caller must reopen the session.
+func (s *Session) Run(ctx context.Context) (*Rewind, error) {
+	rewind, _, err := s.run(ctx)
+	return rewind, err
 }
 
-func (s *Session) run(ctx context.Context) (*ForkRequest, string, error) {
+func (s *Session) run(ctx context.Context) (*Rewind, string, error) {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil, "", errSessionAlreadyRun
 	}
@@ -536,8 +537,8 @@ func (s *Session) run(ctx context.Context) (*ForkRequest, string, error) {
 			s.cancelTurn(ctx)
 			s.lifecycle.stopWorking()
 			close(s.lifecycle.done)
-			if m.forkReq != nil {
-				return m.forkReq, "", result.err
+			if m.rewind != nil {
+				return m.rewind, "", result.err
 			}
 			if m.invocationInput != "" {
 				err := errors.Join(result.err, m.invocationErr, context.Cause(ctx))
@@ -579,7 +580,11 @@ func (s *Session) submit(ctx context.Context, in submission) SubmitKind {
 
 	ack := make(chan SubmitKind, 1)
 	state := new(atomic.Uint32)
-	message := submitMsg{submission: in, ack: ack, state: state}
+	message := submitMsg{
+		submission: in,
+		ack:        ack,
+		state:      state,
+	}
 	delivered := make(chan struct{})
 	go func() {
 		s.program.Send(message)
@@ -812,6 +817,7 @@ type editorKind int
 const (
 	editorChat editorKind = iota + 1
 	editorSystemPrompt
+	editorNotes
 )
 
 type editorFinishedMsg struct {
@@ -977,19 +983,18 @@ type model struct {
 	codexQuotas          map[string]proxy.CodexQuotaSnapshot
 	codexQuotasStale     bool
 
-	input         textarea.Model
-	feedback      func(context.Context, string) (string, error)
-	reportBug     func(context.Context, string) (string, error)
-	btw           func(context.Context, string) (string, error)
-	btwPending    bool
-	btwSpin       spinner.Model
-	btwResult     *btwPopup
-	bugPending    bool
-	bugSpin       spinner.Model
-	feedbackInput textarea.Model
-	spin          spinner.Model
-	pastePending  []pastePayload // #120: out-of-band paste payloads keyed by marker
-	pasteSeq      int            // monotonic counter to uniquify paste markers
+	input          textarea.Model
+	feedback       func(context.Context, string) (string, error)
+	reportBug      func(context.Context, string) (string, error)
+	glean          func(context.Context, string) (string, bool, error)
+	btw            func(context.Context, string) (string, error)
+	privatePending string
+	privateSpin    spinner.Model
+	privateResult  *privatePopup
+	feedbackInput  textarea.Model
+	spin           spinner.Model
+	pastePending   []pastePayload // #120: out-of-band paste payloads keyed by marker
+	pasteSeq       int            // monotonic counter to uniquify paste markers
 
 	// lastKeyAt is the monotonic timestamp
 	// of the previous tea.KeyMsg, used to
@@ -1026,9 +1031,8 @@ type model struct {
 	// path prints it as the partial reply.
 	liveResponse string
 
-	// liveTool holds the in-progress tool
-	// header rendered inline. Cleared on
-	// ToolDone.
+	// liveTool holds the foreground tool
+	// header rendered inline.
 	liveTool *toolBlock
 
 	history    []string // submitted prompts, newest last
@@ -1051,7 +1055,8 @@ type model struct {
 
 	rw               rewindState
 	rewindGeneration uint64
-	forkReq          *ForkRequest
+	rewinding        bool
+	rewind           *Rewind
 
 	picker *picker
 
@@ -1131,6 +1136,7 @@ func newModel(a *agent.Agent, events *toolEventQueue, session, cwd string, p Par
 	if a != nil {
 		m.agentReady = a.Ready()
 		m.reportBug = a.ReportBug
+		m.glean = a.Glean
 		m.btw = a.BTW
 		m.agentDone = a.Done()
 	}
@@ -1369,7 +1375,7 @@ func (m model) pendingConfigurationView() string {
 	return styleMuted.Render(strings.Join(labels, "  "))
 }
 
-func (m model) printBlock(b block) tea.Cmd {
+func (m model) printLocalBlock(b block) tea.Cmd {
 	s := m.scrollbackBlock(b)
 	sb := append(*m.scrollback, s)
 	if len(sb) > maxScrollback {
@@ -1383,7 +1389,11 @@ func (m model) printBlock(b block) tea.Cmd {
 		}
 		*m.scrollbackBlocks = blocks
 	}
-	print := tea.Println(strings.TrimSuffix(s, "\n"))
+	return tea.Println(strings.TrimSuffix(s, "\n"))
+}
+
+func (m model) printBlock(b block) tea.Cmd {
+	print := m.printLocalBlock(b)
 	switch b := b.(type) {
 	case hintBlock:
 		return m.journalNotice(print, "hint", b.text)
@@ -1520,9 +1530,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) live() *Live {
 	live := &Live{
-		Response:   m.liveResponse,
-		BugPending: m.bugPending,
-		BTWPending: m.btwPending,
+		Response:       m.liveResponse,
+		PrivatePending: m.privatePending,
 	}
 	for _, item := range m.queuedMessages {
 		live.Queued = append(live.Queued, item.text)
@@ -1601,10 +1610,10 @@ func (m model) live() *Live {
 	case overlayFeedback:
 		live.Overlay = "feedback"
 	}
-	if m.btwResult != nil {
-		live.Overlay = "btw"
+	if m.privateResult != nil {
+		live.Overlay = m.privateResult.name
 		live.Picker = nil
-		live.Text = m.btwResult.text
+		live.Text = m.privateResult.text
 	}
 	return live
 }
@@ -1685,14 +1694,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forkPublishedMsg:
 		return m, m.forkResult(msg)
 	case rewindLoadedMsg:
-		if msg.generation != m.rewindGeneration || m.overlay != overlayRewind {
-			return m, nil
-		}
-		if !m.applyRewindItems(msg.items) {
-			m.overlay = overlayNone
-			return m, m.printBlock(hintBlock{"rewind: no earlier message to rewind to"})
-		}
-		return m, nil
+		return m, m.rewindLoaded(msg)
+	case rewoundMsg:
+		return m, m.rewound(msg)
 
 	case runtimeRefreshMsg:
 		return m, m.fetchRuntimeStatus()
@@ -1714,21 +1718,19 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case noticeMsg:
 		return m, m.printBlock(msg.block)
 
-	case btwResultMsg:
-		m.btwPending = false
-		if msg.err != nil {
-			m.showBTW("btw: request failed; try again")
+	case privateResultMsg:
+		name := m.privatePending
+		m.privatePending = ""
+		if errors.Is(msg.err, agent.ErrCommandPrompt) {
+			m.showPrivate(name, name+": "+msg.err.Error())
+		} else if msg.err != nil && name == "bug" {
+			m.showPrivate(name, "bug: submission not confirmed; check thatnealpatel/yah issues before retrying")
+		} else if msg.err != nil {
+			m.showPrivate(name, name+": request failed; try again")
 		} else {
-			m.showBTW(msg.text)
+			m.showPrivate(name, msg.text)
 		}
 		return m, nil
-
-	case bugReportedMsg:
-		m.bugPending = false
-		if msg.err != nil {
-			return m, m.printBlock(errorBlock{"bug: submission not confirmed; check thatnealpatel/yah issues before retrying"})
-		}
-		return m, m.printBlock(hintBlock{"bug: " + msg.text})
 
 	case feedbackSentMsg:
 		if msg.err != nil {
@@ -1851,14 +1853,14 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 
 	case cancelMsg:
-		if m.btwResult != nil {
+		if m.privateResult != nil {
 			return m, nil
 		}
 		return m.escCancel()
 
 	case dismissMsg:
-		if m.btwResult != nil {
-			m.btwResult = nil
+		if m.privateResult != nil {
+			m.privateResult = nil
 			return m, nil
 		}
 		if m.overlay == overlayNone {
@@ -1867,7 +1869,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.update(tea.KeyMsg{Type: tea.KeyEsc})
 
 	case cancelWorkMsg:
-		if m.btwResult != nil {
+		if m.privateResult != nil {
 			return m, nil
 		}
 		if m.overlay != overlayNone {
@@ -1876,7 +1878,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.enterCancellationPicker()
 
 	case pickMsg:
-		if m.btwResult != nil {
+		if m.privateResult != nil {
 			return m, nil
 		}
 		switch {
@@ -1899,7 +1901,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		resized := m.ready && (msg.Width != m.width || msg.Height != m.height)
 		m.width, m.height = msg.Width, msg.Height
-		m.resizeBTW()
+		m.resizePrivate()
 		m.input.SetWidth(m.width - styleInput.GetHorizontalFrameSize() - 1)
 		var cmd tea.Cmd
 		if !m.ready {
@@ -1942,8 +1944,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.interactiveExit = ExitEmergency
 			return m, m.quit()
 		}
-		if m.btwResult != nil {
-			return m, m.updateBTW(msg)
+		if m.privateResult != nil {
+			return m, m.updatePrivate(msg)
 		}
 		if msg.String() == "ctrl+x" && m.overlay == overlayNone {
 			return m, m.enterCancellationPicker()
@@ -2057,6 +2059,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.InsertString("\n")
 			m.resizeInput()
 			return m, nil
+		case "ctrl+o":
+			return m, m.openNotesEditor()
 		case "ctrl+g":
 			// Open the current input buffer in
 			// $EDITOR for comfortable multi-line
@@ -2281,6 +2285,11 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd  tea.Cmd
 		)
 		switch msg.kind {
+		case editorNotes:
+			next = m
+			if msg.err != nil {
+				cmd = m.printBlock(errorBlock{"notes: " + msg.err.Error()})
+			}
 		case editorChat:
 			next, cmd = m.finishChatEditor(msg)
 		case editorSystemPrompt:
@@ -2309,16 +2318,19 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.liveResponse = ""
 		}
-		var taskTick tea.Cmd
-		if m.invocationInput == "" && ev.Phase == agent.ToolStart && ev.TaskSlug != "" && !m.subagentTelemetryTicking && m.registry.hasLiveTimedRow() {
-			m.subagentTelemetryTicking = true
-			taskTick = subagentTelemetryTickCmd()
+		if ev.TaskSlug != "" {
+			if ev.Phase == agent.ToolPromoted && ev.AgentID == "" {
+				m.liveTool = nil
+			}
+			var taskTick tea.Cmd
+			if m.invocationInput == "" && (ev.Phase == agent.ToolStart || ev.Phase == agent.ToolPromoted) && !m.subagentTelemetryTicking && m.registry.hasLiveTimedRow() {
+				m.subagentTelemetryTicking = true
+				taskTick = subagentTelemetryTickCmd()
+			}
+			return m, tea.Batch(flush, m.listen(), taskTick)
 		}
 		if ev.Phase == agent.ToolProgress {
-			return m, tea.Batch(m.listen(), taskTick)
-		}
-		if ev.TaskSlug != "" {
-			return m, tea.Batch(flush, m.listen(), taskTick)
+			return m, m.listen()
 		}
 		if ev.AgentID != "" {
 			return m, m.listen()
@@ -2396,20 +2408,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.startBusTurn(msg)
 
 	case spinner.TickMsg:
-		if msg.ID != 0 && msg.ID == m.btwSpin.ID() {
-			if !m.btwPending {
+		if msg.ID != 0 && msg.ID == m.privateSpin.ID() {
+			if m.privatePending == "" {
 				return m, nil
 			}
 			var cmd tea.Cmd
-			m.btwSpin, cmd = m.btwSpin.Update(msg)
-			return m, cmd
-		}
-		if msg.ID != 0 && msg.ID == m.bugSpin.ID() {
-			if !m.bugPending {
-				return m, nil
-			}
-			var cmd tea.Cmd
-			m.bugSpin, cmd = m.bugSpin.Update(msg)
+			m.privateSpin, cmd = m.privateSpin.Update(msg)
 			return m, cmd
 		}
 		if !m.busy {
@@ -2514,7 +2518,7 @@ func (m model) reduceSubmission(in submission) (model, tea.Cmd, SubmitKind) {
 		return m, nil, SubmitInvalid
 	}
 	input := text
-	if m.btwResult != nil {
+	if m.rewinding || m.privateResult != nil {
 		return m, nil, SubmitModalBusy
 	}
 	if in.source == submitBrowserFeedback {
@@ -2534,25 +2538,27 @@ func (m model) reduceSubmission(in submission) (model, tea.Cmd, SubmitKind) {
 	}
 	if strings.HasPrefix(privateInput, "/") {
 		privateInput = completeSlashCommand(privateInput)
-		if strings.Fields(privateInput)[0] == "/btw" {
-			if m.btwPending {
+		switch command := strings.Fields(privateInput)[0]; command {
+		case "/btw", "/bug", "/doctor", "/glean":
+			if m.privatePending != "" {
 				return m, nil, SubmitModalBusy
 			}
-			cmd := m.submitBTW(in, privateInput)
+			cmd := m.submitPrivate(in, command, privateInput)
 			return m, cmd, SubmitCommand
 		}
 	}
 	if strings.HasPrefix(text, "/") {
 		text = completeSlashCommand(text)
-		if strings.Fields(text)[0] == "/bug" {
-			cmd := m.submitBug(in.text)
-			return m, cmd, SubmitCommand
-		}
 		if in.source == submitTerminal {
 			m.consumeTerminalInput(text)
 		}
 		var echo tea.Cmd
-		if slices.Contains(SlashCommands, strings.Fields(text)[0]) {
+		switch word := strings.Fields(text)[0]; {
+		case word == "/rewind":
+			// A journaled /rewind would become the
+			// latest record it offers to rewind.
+			echo = m.printBlock(userBlock{text})
+		case slices.Contains(SlashCommands, word):
 			echo = m.journalNotice(m.printBlock(userBlock{text}), "command", text)
 		}
 		cmd := m.handleSlash(text)
@@ -2624,7 +2630,7 @@ func (m *model) quit() tea.Cmd {
 // SlashCommands lists every command a submission may name.
 var SlashCommands = []string{
 	"/rewind", "/fork", "/model", "/system", "/faster", "/autocompact",
-	"/effort", "/budget", "/variant", "/usage", "/feedback", "/bug", "/btw", "/exit",
+	"/effort", "/budget", "/variant", "/usage", "/feedback", "/bug", "/glean", "/btw", "/doctor", "/exit",
 }
 
 func completeSlashCommand(text string) string {
@@ -2649,11 +2655,10 @@ func (m *model) handleSlash(text string) tea.Cmd {
 		}
 		return m.forkCommand()
 	case "/rewind":
-		return m.enterRewind()
+		return m.rewindSlash(fields[1:])
 	case "/model":
 		// A swap must never race an in-flight
-		// turn, so unlike /rewind the picker
-		// gates on idle.
+		// turn, so the picker gates on idle.
 		if m.busy {
 			return m.printBlock(hintBlock{"model: finish the current turn before swapping"})
 		}
@@ -2727,6 +2732,16 @@ func (m model) escCancel() (tea.Model, tea.Cmd) {
 	m.cancelPending = true
 	m.liveResponse = ""
 	return m, tea.Batch(cancel, m.printBlock(hintBlock{"cancelling"}))
+}
+
+func (m *model) openNotesEditor() tea.Cmd {
+	path := filepath.Join(security.SessionDir, "human.md")
+	f, err := os.OpenFile(path, os.O_CREATE, 0o600)
+	if err != nil {
+		return m.printBlock(errorBlock{"notes: " + err.Error()})
+	}
+	f.Close()
+	return openEditor(editorNotes, path)
 }
 
 func (m *model) openChatEditor() tea.Cmd {
@@ -2887,11 +2902,8 @@ func (m model) View() string {
 	m.resizeInput()
 
 	input := m.input.View()
-	if m.bugPending {
-		input = lipgloss.JoinHorizontal(lipgloss.Bottom, input, m.bugSpin.View())
-	}
-	if m.btwPending {
-		input = lipgloss.JoinHorizontal(lipgloss.Bottom, input, m.btwSpin.View())
+	if m.privatePending != "" {
+		input = lipgloss.JoinHorizontal(lipgloss.Bottom, input, m.privateSpin.View())
 	}
 	bottom := styleInput.Width(m.width).Render(input)
 
@@ -2906,7 +2918,7 @@ func (m model) View() string {
 		}
 		parts = append(parts, hintBlock{m.workedText}.render(m.width))
 	}
-	if m.btwResult == nil {
+	if m.privateResult == nil {
 		switch m.overlay {
 		case overlayRewind:
 			parts = append(parts, m.rewindView())
@@ -2937,8 +2949,8 @@ func (m model) View() string {
 	if box := m.subagentBox(); box != "" {
 		parts = append(parts, box, "")
 	}
-	if m.btwResult != nil {
-		parts = append(parts, m.btwView())
+	if m.privateResult != nil {
+		parts = append(parts, m.privateView())
 	} else {
 		parts = append(parts, m.workingLine())
 	}
@@ -3000,7 +3012,7 @@ func (m model) statusBar() string {
 	width := max(m.width, 0)
 	profileSuffix := ""
 	if profile := status.SystemProfile; profile != "" && profile != cortex.SystemProfileDefault {
-		profileSuffix = " (" + systemProfileLabel(profile) + ")"
+		profileSuffix = " (" + sanitizePreviewLine(profile) + ")"
 	}
 	if room := width - lipgloss.Width(left[0]+right[0]+profileSuffix) - 6; room > 0 && m.cwd != "" {
 		cwd := strings.ReplaceAll(shortenHome(m.cwd), "\n", " ")
@@ -3072,7 +3084,7 @@ func (m model) statusFields() []string {
 		fields = append(fields, "think "+humanCount(status.ThinkingBudget))
 	}
 	if profile := status.SystemProfile; profile != "" && profile != cortex.SystemProfileDefault {
-		fields = append(fields, systemProfileLabel(profile))
+		fields = append(fields, sanitizePreviewLine(profile))
 	}
 	fields = append(fields, m.compactionSegment(), shortenHome(m.cwd))
 	for i, field := range fields {

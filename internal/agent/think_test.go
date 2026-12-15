@@ -123,9 +123,7 @@ func TestThinkCallsExecuteSeriallyInParentLoop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewStore: %v", err)
 		}
-		journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-			Inference: *testParams.Inference,
-		})
+		journal, err := journals.CreateMain(testSessionID, *testParams.Settings)
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
@@ -211,7 +209,7 @@ func TestThinkFormatter(t *testing.T) {
 	t.Parallel()
 	var formatter thinkFormatter
 	input := jsontext.Value(`{"system_prompt":"secret system","message":"secret message"}`)
-	want := "sys: 2 tokens · msg: 2 tokens"
+	want := "system: 2 tokens · message: 2 tokens"
 	if got := formatter.Summary(input, "ignored"); got != want {
 		t.Errorf("short formatter = %q, want %q", got, want)
 	}

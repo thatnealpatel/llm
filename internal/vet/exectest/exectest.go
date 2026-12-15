@@ -2,6 +2,7 @@ package exectest
 
 import (
 	"go/ast"
+	"go/constant"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
@@ -11,11 +12,9 @@ import (
 	"patel.codes/llm/internal/vet"
 )
 
-const execPkg = "os/exec"
-
 var Analyzer = &analysis.Analyzer{
 	Name:     "exectest",
-	Doc:      "flag exec.Command and exec.CommandContext in test files",
+	Doc:      "flag subprocesses in tests except Git commands using t.Context()",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
@@ -30,12 +29,32 @@ func run(pass *analysis.Pass) (any, error) {
 			return
 		}
 		fn := typeutil.StaticCallee(pass.TypesInfo, call)
-		if fn == nil || fn.Pkg() == nil {
+		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "os/exec" {
 			return
 		}
-		if fn.Pkg().Path() == execPkg && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
-			pass.Reportf(call.Pos(), "exec.%s is banned in tests", fn.Name())
+		switch fn.Name() {
+		case "Command":
+		case "CommandContext":
+			if len(call.Args) >= 2 && testGit(pass, call.Args[0], call.Args[1]) {
+				return
+			}
+		default:
+			return
 		}
+		pass.Reportf(call.Pos(), `avoid subprocesses in tests; only exec.CommandContext(t.Context(), "git", ...) is allowed`)
 	})
 	return nil, nil
+}
+
+func testGit(pass *analysis.Pass, ctx, program ast.Expr) bool {
+	name := pass.TypesInfo.Types[program].Value
+	if name == nil || constant.StringVal(name) != "git" {
+		return false
+	}
+	call, ok := ast.Unparen(ctx).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn := typeutil.Callee(pass.TypesInfo, call)
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "testing" && fn.Name() == "Context"
 }

@@ -451,9 +451,9 @@ func TestTerminalUsageLimitStopsRetrying(t *testing.T) {
 	if got, want := calls.Load(), int32(1); got != want {
 		t.Errorf("request attempts: got %d, want %d (terminal code must not retry)", got, want)
 	}
-	var se *streamError
+	var se *StreamError
 	if !errors.As(err, &se) {
-		t.Fatalf("error type = %T, want *streamError", err)
+		t.Fatalf("error type = %T, want *StreamError", err)
 	}
 	if got, want := se.Code, "insufficient_quota"; got != want {
 		t.Errorf("error code = %q, want %q", got, want)

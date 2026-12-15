@@ -181,7 +181,7 @@ type bodyDrainResult struct {
 	err   error
 }
 
-type earlyResponseTransport struct { //yah:exempt testtransport: returns before upload consumption to witness pipe cleanup and writer completion
+type earlyResponseTransport struct {
 	returned chan struct{}
 	release  chan struct{}
 	drained  chan bodyDrainResult
@@ -265,7 +265,7 @@ func TestPostCorpusUploadDeadline(t *testing.T) {
 	})
 }
 
-type blockedCorpusUpload struct{} //yah:exempt testtransport: stalls request-body consumption until the upload deadline to witness staging cleanup
+type blockedCorpusUpload struct{}
 
 func (*blockedCorpusUpload) RoundTrip(req *http.Request) (*http.Response, error) {
 	var first [1]byte

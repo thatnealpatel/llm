@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"patel.codes/llm/internal/store"
 	"patel.codes/llm/internal/tools"
 )
 
@@ -18,7 +19,7 @@ type laneTreeAgent struct {
 func admitLaneChild(t *testing.T, parent *Agent, id string, toolsList []tools.Tool, sink func(Event)) *laneTreeAgent {
 	t.Helper()
 	child, err := New(t.Context(), &Params{
-		Inference:  laneInference("child"),
+		Settings:   &store.Runtime{Inference: *laneInference("child")},
 		Models:     laneModels(t),
 		Tools:      toolsList,
 		ID:         id,

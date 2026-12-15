@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 	"patel.codes/llm/internal/tools"
 )
 
@@ -179,7 +180,7 @@ func TestNonJSONSpillMetadata(t *testing.T) {
 			classifier := &spillMetadataProvider{response: spillMetadataResponse(test.response)}
 			owner := mustNew(t, &Params{
 				SessionID:  testArtifactSession(t, "spill-text"),
-				Inference:  laneInference("system"),
+				Settings:   &store.Runtime{Inference: *laneInference("system")},
 				Models:     testModels(t),
 				Catalog:    stubCatalog(),
 				HTTPClient: testClient(t, scriptHandler{complete: classifier.respond}),
@@ -220,7 +221,7 @@ func TestSpillMetadataLocalFallback(t *testing.T) {
 			}
 			params := Params{
 				SessionID:  testArtifactSession(t, "spill-fallback"),
-				Inference:  laneInference("system"),
+				Settings:   &store.Runtime{Inference: *laneInference("system")},
 				Models:     testModels(t),
 				Catalog:    stubCatalog(),
 				Tools:      []tools.Tool{&testTool{Name: "spill", SpillThreshold: 0.00001}},
@@ -291,7 +292,7 @@ func TestOpenAlexMetadataResults(t *testing.T) {
 				owner := mustNew(t, &Params{
 					SessionID:  testArtifactSession(t, "openalex-metadata"),
 					Tools:      []tools.Tool{worker},
-					Inference:  laneInference("system"),
+					Settings:   &store.Runtime{Inference: *laneInference("system")},
 					Models:     testModels(t),
 					Catalog:    stubCatalog(),
 					HTTPClient: testClient(t, scriptHandler{complete: classifier.respond}),
@@ -397,7 +398,7 @@ func TestOpenAlexMetadataFallback(t *testing.T) {
 				params := Params{
 					SessionID:  testArtifactSession(t, "openalex-fallback"),
 					Tools:      []tools.Tool{worker},
-					Inference:  laneInference("system"),
+					Settings:   &store.Runtime{Inference: *laneInference("system")},
 					Models:     testModels(t),
 					Catalog:    stubCatalog(),
 					HTTPClient: testClient(t, scriptHandler{complete: complete}),

@@ -161,7 +161,7 @@ func observeCodexWS(t *testing.T, p *proxy) (inferenceRecords, <-chan supermarke
 func codexWSClient(t *testing.T, p *proxy) *codex.Client {
 	t.Helper()
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p.servePeer(w, r, "sandbox-1")
+		p.servePeer(w, r, "sandbox-1.tail.ts.net")
 	}))
 	client, err := codex.New(&codex.Config{
 		Model:          "gpt-5.5",
@@ -760,5 +760,72 @@ func TestCodexWebSocketStreamRejectsUltraFastThroughProxy(t *testing.T) {
 	}
 	if _, posts, messages := up.snapshot(); len(messages) != 2 || posts != 0 {
 		t.Errorf("upstream messages, posts = %d, %d; want 2, 0", len(messages), posts)
+	}
+}
+
+func TestCodexBlockNotification(t *testing.T) {
+	for _, tt := range []struct {
+		name, frame, reason string
+		status              int
+	}{
+		{"WebSocket", `{"type":"error","error":{"code":"invalid_request_error","message":"Request blocked."}}`, "Request blocked", 0},
+		{"SSE", `{"type":"response.failed","response":{"error":{"code":"cyber_policy","message":"private"}}}`, "Cyber policy", 200},
+		{"HTTP", `{"error":{"code":"cyber_policy"}}`, "Cyber policy", 400},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			alerts := make(chan string, 2)
+			up := &codexWSUpstream{t: t,
+				upgrade: func(w http.ResponseWriter, r *http.Request) bool {
+					if tt.status == 0 {
+						return true
+					}
+					w.WriteHeader(http.StatusNotFound)
+					return false
+				},
+				respond: func(ctx context.Context, conn *websocket.Conn, call int) bool { return sendEvents(ctx, conn, tt.frame) },
+				sse: func(w http.ResponseWriter, r *http.Request) {
+					if tt.status == 200 {
+						writeCodexTestBody(t, w, 200, "text/event-stream", "data: "+tt.frame+"\n\n")
+					} else {
+						writeCodexTestBody(t, w, tt.status, "application/json", tt.frame)
+					}
+				}}
+			p := newCodexProxyHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/bottest/sendRichMessage" {
+					up.ServeHTTP(w, r)
+					return
+				}
+				var msg struct {
+					RichMessage struct {
+						Markdown string `json:"markdown"`
+					} `json:"rich_message"`
+				}
+				if err := json.UnmarshalRead(r.Body, &msg); err != nil {
+					t.Error(err)
+				}
+				fmt.Fprint(w, `{"ok":true}`)
+				alerts <- msg.RichMessage.Markdown
+			}))
+			p.telegramToken = "test"
+			p.telegramChatID = 42
+			p.sessions.registry.upsert(sessionEntry{
+				UUID:    testSession,
+				Machine: "sandbox-1",
+				Port:    10042,
+			})
+			client := codexWSClient(t, p)
+			if _, err := client.Complete(codex.WithTurn(t.Context()), &llm.Request{Messages: userTurn("hello")}); err == nil {
+				t.Fatal("expected rejection")
+			}
+			select {
+			case got := <-alerts:
+				want := "Codex: " + tt.reason + "\n[http://sandbox-1:10042/yah/chat](http://sandbox-1.tail.ts.net:10042/yah/chat)"
+				if got != want {
+					t.Errorf("alert = %q, want %q", got, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing Telegram alert")
+			}
+		})
 	}
 }

@@ -403,19 +403,17 @@ func TestServeRecordsJournal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewStore: %v", err)
 		}
-		journal, err := store.CreateMain(depositID, sessionstore.RuntimeBaseline{
-			Inference: sessionstore.InferenceSettings{
-				Model: llm.Model{
-					URI:             "http://model",
-					Backend:         llm.OpenRouter,
-					ModelID:         "model",
-					MaxOutputTokens: 100,
-					ContextWindow:   1000,
-				},
-				Effort:       llm.EffortNone,
-				SystemPrompt: "system",
+		journal, err := store.CreateMain(depositID, sessionstore.Runtime{Inference: sessionstore.InferenceSettings{
+			Model: llm.Model{
+				URI:             "http://model",
+				Backend:         llm.OpenRouter,
+				ModelID:         "model",
+				MaxOutputTokens: 100,
+				ContextWindow:   1000,
 			},
-		})
+			Effort:       llm.EffortNone,
+			SystemPrompt: "system",
+		}})
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
@@ -486,7 +484,7 @@ func TestServeRecordsJournal(t *testing.T) {
 					t.Errorf("seq = %d, want %d", got, want)
 				}
 				if tt.seqs[i] == 1 {
-					if got, want := record.Type, sessionstore.RecordRuntimeBaseline; got != want {
+					if got, want := record.Type, sessionstore.RecordRuntime; got != want {
 						t.Errorf("type = %q, want %q", got, want)
 					}
 				} else if got, want := string(record.Msg), string(message); got != want {

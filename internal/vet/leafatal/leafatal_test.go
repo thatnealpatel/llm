@@ -24,6 +24,10 @@ func aliasFinal(t *testAlias) {
 func BenchmarkFinal(b *check.B) {
  if true { b.Fatalf("got %v, want %v", 1, 2) } // want "use Errorf for final got/want assertions"
 }
+func setup(t *check.T) {
+ t.Helper()
+ if true { t.Fatalf("got %v, want %v", 1, 2) }
+}
 func TestNotFinal(t *check.T) {
  if true { t.Fatalf("got %v, want %v", 1, 2) }
  _ = 1

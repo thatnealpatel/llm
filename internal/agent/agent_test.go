@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"text/template"
 	"time"
 	"uuid"
 
@@ -26,7 +25,6 @@ import (
 	"patel.codes/llm/internal/codex"
 	"patel.codes/llm/internal/cortex"
 	"patel.codes/llm/internal/llm"
-	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/store"
 	"patel.codes/llm/internal/tools"
 	"patel.codes/llm/internal/yfs"
@@ -181,7 +179,7 @@ func TestInferenceReasoningOverridesReachRequest(t *testing.T) {
 			inference.Effort = tc.effort
 			inference.ThinkingBudget = tc.budget
 			params := testParams
-			params.Inference = inference
+			params.Settings = &store.Runtime{Inference: *inference}
 			params.HTTPClient = server.Client()
 			params.Catalog = llm.NewFrozenCatalog(map[string]llm.Caps{
 				model.ModelID: {Supported: []llm.Effort{llm.EffortLow, llm.EffortHigh}, SupportsBudget: true},
@@ -226,7 +224,7 @@ func TestIgnoredProvidersReachRequest(t *testing.T) {
 	model.URI = testModelURI
 	inference := testInference(&model, "sys")
 	params := testParams
-	params.Inference = inference
+	params.Settings = &store.Runtime{Inference: *inference}
 	params.HTTPClient = server.Client()
 	params.IgnoredProviders = []string{"makora", "open-inference"}
 	params.Catalog = llm.NewFrozenCatalog(map[string]llm.Caps{model.ModelID: {}})
@@ -249,7 +247,7 @@ func TestCodexPromptCacheIdentityRouting(t *testing.T) {
 			SessionID:     "session",
 			CacheDispatch: cacheDispatch,
 			Models:        testModels(t),
-			Inference:     inference,
+			Settings:      &store.Runtime{Inference: *inference},
 			ID:            id,
 			HTTPClient:    client,
 			Catalog:       stubCatalog(),
@@ -290,8 +288,6 @@ func TestResumeRebindsCurrentPolicyWithoutMutatingReplay(t *testing.T) {
 			ordinary.URI = "http://current.example"
 			ordinary.Personality = "current personality"
 			ordinary.Temperature = 0.9
-			currentAstra := *llm.CodexGPT63Astra
-			currentAstra.URI = ordinary.URI
 			models, err := llm.NewRegistry(ordinary.URI)
 			if err != nil {
 				t.Fatalf("NewRegistry: %v", err)
@@ -305,18 +301,9 @@ func TestResumeRebindsCurrentPolicyWithoutMutatingReplay(t *testing.T) {
 			inference.Model = historicalModel
 			inference.Effort = llm.EffortHigh
 			inference.ThinkingBudget = 123
-			curator := *laneInference("historical curator")
-			baseline := store.RuntimeBaseline{
-				Inference: inference,
-				Curator:   &curator,
-			}
-			replay := &store.Replay{Baseline: &baseline}
-			before := baseline
-			beforeCurator := *baseline.Curator
-			before.Curator = &beforeCurator
+			replay := &store.Replay{Runtime: &store.Runtime{Inference: inference}}
 
 			got, parts, err := Resume(ResumeParams{
-				Curator:        curatorSettings(&currentAstra, security.CompactionPromptV3),
 				Replay:         replay,
 				StandingPolicy: "Resumed rider marker\n\nCLI marker",
 				Models:         models,
@@ -334,23 +321,11 @@ func TestResumeRebindsCurrentPolicyWithoutMutatingReplay(t *testing.T) {
 			if got.Inference.Model.URI != ordinary.URI {
 				t.Errorf("inference model URI = %q, want %q", got.Inference.Model.URI, ordinary.URI)
 			}
-			if got.Curator == nil {
-				t.Fatalf("curator = nil, want current Astra policy")
-			}
-			if got.Curator.Model.ModelID != currentAstra.ModelID {
-				t.Errorf("curator model ID = %q, want %q", got.Curator.Model.ModelID, currentAstra.ModelID)
-			}
-			if got.Curator.Effort != llm.EffortLow {
-				t.Errorf("curator effort = %q, want %q", got.Curator.Effort, llm.EffortLow)
-			}
-			if got.Curator.Model.URI != currentAstra.URI {
-				t.Errorf("curator model URI = %q, want %q", got.Curator.Model.URI, currentAstra.URI)
-			}
 			if got.Inference.SystemPrompt != parts.String() {
 				t.Errorf("system prompt = %q, want parts.String()", got.Inference.SystemPrompt)
 			}
-			if !reflect.DeepEqual(replay.Baseline, &before) {
-				t.Errorf("replay baseline changed = %#v, want %#v", replay.Baseline, &before)
+			if !reflect.DeepEqual(replay.Runtime.Inference, inference) {
+				t.Errorf("replay runtime changed = %#v, want %#v", replay.Runtime.Inference, inference)
 			}
 			if got, want := strings.Contains(parts.String(), "This is a finite headless invocation."), headless; got != want {
 				t.Errorf("headless prompt guidance = %v, want %v", got, want)
@@ -394,7 +369,7 @@ func TestModelSwapUsesFrozenCapabilities(t *testing.T) {
 	}
 	loadedRequests := requests.Load()
 	params := testParams
-	params.Inference = testInference(&initial, "sys")
+	params.Settings = &store.Runtime{Inference: *testInference(&initial, "sys")}
 	params.Models = models
 	params.Catalog = capabilities
 	params.StandingPolicy = ""
@@ -482,7 +457,7 @@ func TestModelSwapChatUsesNewRuntimeAfterPreflight(t *testing.T) {
 			curatorModel.ModelID = "curator-model"
 			curatorModel.ContextWindow = 1 << 20
 			params := testParams
-			params.Inference = testInference(&initial, "initial prompt")
+			params.Settings = &store.Runtime{Inference: *testInference(&initial, "initial prompt")}
 			params.Curator = testInference(&curatorModel, "curator prompt")
 			params.Models = models
 			params.Catalog = stubCatalog()
@@ -703,7 +678,7 @@ func TestDrainJoinsAdmittedTurnAndRejectsLateAdmission(t *testing.T) {
 	if err := <-shutdown.Response; err != nil {
 		t.Errorf("ShutdownRequest response = %v, want nil", err)
 	}
-	if got := len(persisted.systemPrompts); got != 0 {
+	if got := len(persisted.runtimes); got != 0 {
 		t.Errorf("persisted prompts = %d, want 0", got)
 	}
 }
@@ -974,10 +949,8 @@ type recordingPersister struct {
 	msgs           []jsontext.Value
 	reasonings     []string
 	provenances    []*llm.Provenance
-	efforts        []llm.Effort
-	budgets        []int
+	runtimes       []*store.Runtime
 	nudgeEmissions []store.NudgeEmission
-	systemPrompts  []string
 	diagNames      []string
 	diagData       []jsontext.Value
 	fail           bool
@@ -1009,25 +982,11 @@ func (p *recordingPersister) CommitAssistantToolUnit(assistant store.MessageInpu
 	return nil, nil
 }
 
-func (p *recordingPersister) AppendModelResolved(llm.Model, string) error {
-	return nil
-}
-
-func (p *recordingPersister) AppendEffort(effort llm.Effort) error {
-	p.efforts = append(p.efforts, effort)
-	return nil
-}
-
-func (p *recordingPersister) AppendThinkingBudget(budget int) error {
-	p.budgets = append(p.budgets, budget)
-	return nil
-}
-
-func (p *recordingPersister) CommitSystemPrompt(prompt string, _, _ string) (*store.ContextSnapshot, error) {
+func (p *recordingPersister) CommitRuntime(runtime *store.Runtime, _ string) (*store.ContextSnapshot, error) {
 	if p.fail {
 		return nil, errTestDiskFull
 	}
-	p.systemPrompts = append(p.systemPrompts, prompt)
+	p.runtimes = append(p.runtimes, runtime)
 	return nil, nil
 }
 
@@ -1086,7 +1045,7 @@ func TestLatestConfigurationAppliesBetweenQueuedTurns(t *testing.T) {
 		params := testParams
 		params.HTTPClient = testClient(t, scriptHandler{complete: provider.respond})
 		params.Persister = persisted
-		params.PromptPolicy = store.PromptLiteral
+		params.Settings = &store.Runtime{Inference: params.Settings.Inference, PromptPolicy: store.PromptLiteral}
 		params.Models = testModels(t)
 		a := mustNew(t, &params)
 		first := &SubmitTurnRequest{
@@ -1128,7 +1087,7 @@ func TestLatestConfigurationAppliesBetweenQueuedTurns(t *testing.T) {
 		if err := <-promptA.Response; !errors.Is(err, ErrConfigurationSuperseded) {
 			t.Errorf("superseded prompt error = %v, want %v", err, ErrConfigurationSuperseded)
 		}
-		if got := len(persisted.systemPrompts); got != 0 {
+		if got := len(persisted.runtimes); got != 0 {
 			t.Errorf("persisted configurations during first turn = %d, want 0", got)
 		}
 
@@ -1142,8 +1101,11 @@ func TestLatestConfigurationAppliesBetweenQueuedTurns(t *testing.T) {
 		if completion := <-second.Done; completion.Err != nil {
 			t.Fatalf("second turn: %v", completion.Err)
 		}
-		if got, want := persisted.systemPrompts, []string{"prompt B"}; !slices.Equal(got, want) {
-			t.Errorf("persisted prompts = %q, want %q", got, want)
+		if got, want := len(persisted.runtimes), 1; got != want {
+			t.Fatalf("persisted configurations = %d, want %d", got, want)
+		}
+		if got, want := persisted.runtimes[0].Inference.SystemPrompt, "prompt B"; got != want {
+			t.Errorf("persisted prompt = %q, want %q", got, want)
 		}
 		<-provider.started
 		firstRequest, secondRequest := <-provider.requests, <-provider.requests
@@ -1174,7 +1136,7 @@ func TestProductionCacheConvention(t *testing.T) {
 		main := Params{
 			Models:     testModels(t),
 			SessionID:  "session",
-			Inference:  inference,
+			Settings:   &store.Runtime{Inference: *inference},
 			HTTPClient: server.Client(),
 			Catalog:    stubCatalog(),
 		}
@@ -1287,7 +1249,7 @@ func TestHarnessContextRequestAssembly(t *testing.T) {
 			t.Fatalf("unenrolled worker Complete: %v", err)
 		}
 
-		mapped, err := cortex.HarnessContext(runtime, root, location)
+		mapped, err := cortex.HarnessContext(runtime, root, location, true)
 		if err != nil {
 			t.Fatalf("render mapped context: %v", err)
 		}
@@ -1298,7 +1260,7 @@ func TestHarnessContextRequestAssembly(t *testing.T) {
 		for _, request := range requests {
 			assertHarnessRequest(t, request, mapped)
 		}
-		unmapped, err := cortex.HarnessContext(runtime, scratch, yfs.ProjectLocation{Enrolled: true})
+		unmapped, err := cortex.HarnessContext(runtime, scratch, yfs.ProjectLocation{Enrolled: true}, false)
 		if err != nil {
 			t.Fatalf("render enrolled unmapped context: %v", err)
 		}
@@ -1357,23 +1319,6 @@ func TestParseFastMode(t *testing.T) {
 	}
 }
 
-func TestInitialSpeedMode(t *testing.T) {
-	t.Parallel()
-	inference := codexAgentInference("https://proxy.example", llm.CodexGPT61Sol.ModelID)
-	a := mustNew(t, &Params{
-		SessionID:      "session",
-		Inference:      inference,
-		Catalog:        llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}}),
-		SpeedMode:      llm.UltraFast,
-		SpeedRecursive: true,
-		Persister:      &recordingPersister{},
-	})
-	status := runtimeStatusForTest(t, a)
-	if status.SpeedMode != llm.UltraFast || !status.SpeedRecursive {
-		t.Errorf("initial speed = (%v, %t), want (%v, true)", status.SpeedMode, status.SpeedRecursive, llm.UltraFast)
-	}
-}
-
 func requestSpeedMode(t *testing.T, a *Agent, mode llm.SpeedMode, recursive bool) SpeedModeResult {
 	t.Helper()
 	request := &SpeedModeRequest{
@@ -1397,7 +1342,7 @@ func TestSpeedModeOwner(t *testing.T) {
 	}
 	a := mustNew(t, &Params{
 		SessionID:      "session",
-		Inference:      inference,
+		Settings:       &store.Runtime{Inference: *inference},
 		HTTPClient:     server.Client(),
 		Catalog:        llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}}),
 		Models:         models,
@@ -1479,6 +1424,232 @@ func TestSpeedModeOwner(t *testing.T) {
 	}
 }
 
+func TestSpeedReachesFirstResumedRequest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tiers := make(chan string, 1)
+		server := httptest.NewTestServer(t, sseOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var wire struct {
+				ServiceTier string `json:"service_tier"`
+			}
+			if err := json.UnmarshalRead(r.Body, &wire); err != nil {
+				t.Errorf("decode: %v", err)
+			}
+			tiers <- wire.ServiceTier
+			writeCodexAgentResponse(t, w, "done")
+		})))
+		inference := codexAgentInference("https://proxy.example", llm.CodexGPT61Sol.ModelID)
+		models, err := llm.NewRegistry("https://proxy.example")
+		if err != nil {
+			t.Fatalf("registry: %v", err)
+		}
+		journals, err := store.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
+		if err != nil {
+			t.Fatalf("CreateMain: %v", err)
+		}
+		params := Params{
+			SessionID:  testSessionID,
+			Settings:   &store.Runtime{Inference: *inference},
+			HTTPClient: server.Client(),
+			Catalog:    llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}}),
+			Models:     models,
+			Persister:  journal,
+		}
+		reopen := func(stage, tier string, recursive bool) *Agent {
+			t.Helper()
+			synctest.Wait()
+			replay, err := journal.Replay()
+			if err != nil {
+				t.Fatalf("%s Replay: %v", stage, err)
+			}
+			if params.Settings, _, err = Resume(ResumeParams{Replay: replay, Models: models}); err != nil {
+				t.Fatalf("%s Resume: %v", stage, err)
+			}
+			a := mustNewConfigured(t, &params, nil, func(a *Agent) {
+				status := a.InitialRuntimeStatus()
+				if status.SpeedMode != params.Settings.Speed || status.SpeedRecursive != recursive {
+					t.Errorf("%s initial speed = %v (recursive %t), want %v (recursive %t)", stage, status.SpeedMode, status.SpeedRecursive, params.Settings.Speed, recursive)
+				}
+			})
+			if _, err := a.Chat(t.Context(), stage); err != nil {
+				t.Fatalf("%s Chat: %v", stage, err)
+			}
+			if got := <-tiers; got != tier {
+				t.Errorf("%s first resumed request tier = %q, want %q", stage, got, tier)
+			}
+			if got := runtimeStatusForTest(t, a).SpeedRecursive; got != recursive {
+				t.Errorf("%s resumed recursive speed = %t, want %t", stage, got, recursive)
+			}
+			return a
+		}
+		a := mustNew(t, &params)
+		if result := requestSpeedMode(t, a, llm.Fast, true); result.Err != nil {
+			t.Fatalf("enable recursive speed: %v", result.Err)
+		}
+		a = reopen("Recursive", "priority", true)
+		if result := requestSpeedMode(t, a, llm.Fast, true); result.Err != nil {
+			t.Fatalf("turn speed off: %v", result.Err)
+		}
+		a = reopen("Off", "", false)
+		if result := requestSpeedMode(t, a, llm.UltraFast, false); result.Err != nil {
+			t.Fatalf("enable speed: %v", result.Err)
+		}
+		a = reopen("Enabled", "ultrafast", false)
+		response := make(chan error, 1)
+		if err := a.Ask(t.Context(), &ModelSwapRequest{Model: &inference.Model, Response: response}); err != nil {
+			t.Fatalf("Ask swap: %v", err)
+		}
+		if err := <-response; err != nil {
+			t.Fatalf("swap: %v", err)
+		}
+		reopen("AfterSwap", "", false)
+	})
+}
+
+func TestRuntimeWriteFailureKeepsLiveSettings(t *testing.T) {
+	t.Parallel()
+	inference := codexAgentInference("https://proxy.example", llm.CodexGPT61Sol.ModelID)
+	models, err := llm.NewRegistry("https://proxy.example")
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	a := mustNew(t, &Params{
+		SessionID: testSessionID,
+		Settings:  &store.Runtime{Inference: *inference},
+		Catalog:   llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}}),
+		Models:    models,
+		Persister: &recordingPersister{fail: true},
+	})
+	before := runtimeStatusForTest(t, a)
+	response := make(chan error, 1)
+	for _, request := range []any{
+		&EffortRequest{Effort: llm.EffortMax, Response: response},
+		&ThinkingBudgetRequest{Budget: 1234, Response: response},
+		&CompactionSettingRequest{Setting: 1, Response: response},
+		&SystemPromptRequest{Prompt: "edited", Response: response},
+		&ModelSwapRequest{Model: &inference.Model, Response: response},
+	} {
+		if err := a.Ask(t.Context(), request); err != nil {
+			t.Fatalf("Ask %T: %v", request, err)
+		}
+		if err := <-response; !errors.Is(err, errTestDiskFull) {
+			t.Errorf("%T error = %v, want %v", request, err, errTestDiskFull)
+		}
+	}
+	if result := requestSpeedMode(t, a, llm.Fast, true); !errors.Is(result.Err, errTestDiskFull) {
+		t.Errorf("speed error = %v, want %v", result.Err, errTestDiskFull)
+	}
+	if after := runtimeStatusForTest(t, a); !reflect.DeepEqual(after, before) {
+		t.Errorf("status after failed writes = %+v, want %+v", after, before)
+	}
+}
+
+func TestModelSwitchRendersAndRestoresPrompt(t *testing.T) {
+	t.Parallel()
+	models := laneModels(t)
+	registered, err := models.Lookup(llm.ORDeepSeekV41Flash.ModelID)
+	if err != nil {
+		t.Fatalf("Lookup launch: %v", err)
+	}
+	launch := *registered
+	launch.Personality = "launch personality"
+	swapped, err := models.Lookup(llm.ORDeepSeekV4Pro0813.ModelID)
+	if err != nil {
+		t.Fatalf("Lookup swapped: %v", err)
+	}
+	render := func(model *llm.Model) string {
+		t.Helper()
+		parts, err := MainPromptParts(model.Personality, nil, "", false, "")
+		if err != nil {
+			t.Fatalf("MainPromptParts: %v", err)
+		}
+		return parts.String()
+	}
+	if render(&launch) == render(swapped) {
+		t.Fatalf("launch and swapped models render the same prompt")
+	}
+	for _, tt := range []struct {
+		name   string
+		policy store.PromptPolicy
+	}{
+		{name: "Guided"},
+		{name: "Captured", policy: store.PromptCaptured},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			runtime := &store.Runtime{
+				Inference:    inferenceSettings(&launch, render(&launch)),
+				PromptPolicy: tt.policy,
+			}
+			journals, err := store.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			journal, err := journals.CreateMain(testSessionID, *runtime)
+			if err != nil {
+				t.Fatalf("CreateMain: %v", err)
+			}
+			a := mustNew(t, &Params{
+				SessionID: testSessionID,
+				Settings:  runtime,
+				Persister: journal,
+				Models:    models,
+			})
+			response := make(chan error, 1)
+			for _, request := range []any{
+				&ModelSwapRequest{Model: swapped, Response: response},
+				&EffortRequest{Effort: llm.EffortHigh, Response: response},
+			} {
+				if err := a.Ask(t.Context(), request); err != nil {
+					t.Fatalf("Ask %T: %v", request, err)
+				}
+				if err := <-response; err != nil {
+					t.Fatalf("%T: %v", request, err)
+				}
+			}
+			if got, want := runtimeStatusForTest(t, a).SystemPrompt, render(swapped); got != want {
+				t.Errorf("live prompt = %q, want the swapped model's guidance", got)
+			}
+			replay, err := journal.Replay()
+			if err != nil {
+				t.Fatalf("Replay: %v", err)
+			}
+			// The switch is one record: a rewind through it keeps the
+			// model with its prompt and drops the later effort.
+			if err := journal.Rewind(replay.Records[1].Seq); err != nil {
+				t.Fatalf("Rewind through switch: %v", err)
+			}
+			if replay, err = journal.Replay(); err != nil {
+				t.Fatalf("Replay after rewind: %v", err)
+			}
+			restored, _, err := Resume(ResumeParams{
+				Replay:           replay,
+				Models:           models,
+				SkipPromptRender: true,
+			})
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			if got, want := restored.Inference.Model.ModelID, swapped.ModelID; got != want {
+				t.Errorf("restored model = %q, want %q", got, want)
+			}
+			if got, want := restored.Inference.SystemPrompt, render(swapped); got != want {
+				t.Errorf("restored prompt = %q, want the swapped model's guidance", got)
+			}
+			if got, want := restored.Inference.Effort, swapped.Effort; got != want {
+				t.Errorf("restored effort = %q, want %q", got, want)
+			}
+			if got, want := restored.PromptPolicy, tt.policy; got != want {
+				t.Errorf("restored policy = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestConfigurationDuringTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1517,7 +1688,7 @@ func TestConfigurationDuringTurn(t *testing.T) {
 		})))
 		params := &Params{
 			SessionID:  "session",
-			Inference:  codexAgentInference("https://proxy.example", "unlisted-subscription-model"),
+			Settings:   &store.Runtime{Inference: *codexAgentInference("https://proxy.example", "unlisted-subscription-model")},
 			HTTPClient: server.Client(),
 			Catalog:    llm.NewFrozenCatalog(map[string]llm.Caps{"unlisted-subscription-model": {}}),
 			Persister:  &recordingPersister{},
@@ -1606,7 +1777,7 @@ func TestAntSpeedMode(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 	a := mustNew(t, &Params{
-		SessionID: "session", Inference: testInference(&model, "system"), HTTPClient: srv.Client(),
+		SessionID: "session", Settings: &store.Runtime{Inference: *testInference(&model, "system")}, HTTPClient: srv.Client(),
 		Catalog: llm.NewFrozenCatalog(map[string]llm.Caps{model.ModelID: {}, llm.CodexGPT61Sol.ModelID: {}}), Models: models, StandingPolicy: "", Persister: &recordingPersister{},
 	})
 	if result := requestSpeedMode(t, a, llm.Fast, true); result.Err != nil || result.SpeedMode != llm.Fast || !result.Recursive {
@@ -1714,9 +1885,7 @@ func TestAntTurnContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := st.CreateMain(testSessionID, store.RuntimeBaseline{
-		Inference: *inference,
-	})
+	journal, err := st.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -1725,7 +1894,7 @@ func TestAntTurnContinuity(t *testing.T) {
 		t.Fatalf("Records: %v", err)
 	}
 	params := testParams
-	params.Inference, params.HTTPClient, params.Persister, params.InitialRecords = inference, srv.Client(), journal, records
+	params.Settings, params.HTTPClient, params.Persister, params.InitialRecords = &store.Runtime{Inference: *inference}, srv.Client(), journal, records
 	params.Tools = []tools.Tool{echoTool()}
 	params.Catalog = llm.NewFrozenCatalog(map[string]llm.Caps{model.ModelID: {}})
 	a := mustNew(t, &params)
@@ -1788,7 +1957,7 @@ func TestRecursiveSpeedInheritance(t *testing.T) {
 			opusInference := testInference(&opus, "system")
 			root := mustNew(t, &Params{
 				SessionID: "session",
-				Inference: inference,
+				Settings:  &store.Runtime{Inference: *inference},
 				Catalog:   llm.NewFrozenCatalog(map[string]llm.Caps{llm.CodexGPT61Sol.ModelID: {}, laneModel().ModelID: {}, opus.ModelID: {}}),
 				Persister: &recordingPersister{},
 			})
@@ -1900,7 +2069,7 @@ func TestCodexWebSocketTurnState(t *testing.T) {
 	}))
 	a := mustNew(t, &Params{
 		SessionID:  "session",
-		Inference:  codexAgentInference("https://proxy.example", "unlisted-subscription-model"),
+		Settings:   &store.Runtime{Inference: *codexAgentInference("https://proxy.example", "unlisted-subscription-model")},
 		HTTPClient: server.Client(),
 		Catalog:    llm.NewFrozenCatalog(map[string]llm.Caps{"unlisted-subscription-model": {}}),
 		Persister:  &recordingPersister{},
@@ -1935,10 +2104,9 @@ func TestCodexWebSocketTurnState(t *testing.T) {
 func TestResumeLiteralJournalProjection(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name        string
-		text        string
-		transition  bool
-		fromProfile bool
+		name       string
+		text       string
+		transition bool
 	}{
 		{name: "Baseline", text: "literal\n\n# exact rider"},
 		{name: "EmptyBaseline"},
@@ -1947,47 +2115,28 @@ func TestResumeLiteralJournalProjection(t *testing.T) {
 			text:       "replacement",
 			transition: true,
 		},
-		{name: "EmptyTransition", transition: true},
-		{
-			name:        "TransitionOverCustom",
-			text:        "literal replacement",
-			transition:  true,
-			fromProfile: true,
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			journals, err := store.NewStore(t.TempDir())
 			if err != nil {
 				t.Fatalf("NewStore: %v", err)
 			}
-			inference := laneInference("composed launch")
-			baseline := store.RuntimeBaseline{
-				Inference:    *inference,
-				PromptPolicy: store.PromptLiteral,
-			}
-			baseline.Inference.SystemPrompt = tt.text
+			literal := store.Runtime{Inference: *laneInference("composed launch"), PromptPolicy: store.PromptLiteral}
+			literal.Inference.SystemPrompt = tt.text
+			baseline := literal
 			if tt.transition {
-				baseline.PromptPolicy = ""
-				baseline.Inference.SystemPrompt = "composed launch"
+				baseline = store.Runtime{Inference: *laneInference("composed launch"), SystemProfile: "custom"}
 			}
 			journal, err := journals.CreateMain(testSessionID, baseline)
 			if err != nil {
 				t.Fatalf("CreateMain: %v", err)
 			}
 			if tt.transition {
-				if tt.fromProfile {
-					if _, err := journal.CommitSystemPrompt("prior custom prompt", "custom.md", ""); err != nil {
-						t.Fatalf("CommitSystemPrompt custom: %v", err)
-					}
-				}
-				if err := journal.AppendModelResolved(*laneModel(), "earlier composed prompt"); err != nil {
-					t.Fatalf("AppendModelResolved before literal: %v", err)
-				}
-				if err := journal.AppendSystemPromptPolicy(tt.text, store.PromptLiteral); err != nil {
-					t.Fatalf("AppendSystemPromptPolicy: %v", err)
+				if _, err := journal.CommitRuntime(&literal, ""); err != nil {
+					t.Fatalf("CommitRuntime: %v", err)
 				}
 			}
-			check := func(want string) {
+			check := func(journal *store.Journal, want string) {
 				t.Helper()
 				replay, err := journal.Replay()
 				if err != nil {
@@ -2004,9 +2153,6 @@ func TestResumeLiteralJournalProjection(t *testing.T) {
 				if got, want := got.PromptPolicy, store.PromptLiteral; got != want {
 					t.Errorf("policy = %q, want %q", got, want)
 				}
-				if got.SystemProfile != "" && got.SystemProfile != cortex.SystemProfileDefault {
-					t.Errorf("literal system profile = %q, want default", got.SystemProfile)
-				}
 				if got := got.Inference.SystemPrompt; got != want {
 					t.Errorf("prompt = %q, want %q", got, want)
 				}
@@ -2014,15 +2160,12 @@ func TestResumeLiteralJournalProjection(t *testing.T) {
 					t.Errorf("parts = %q, want %q", got, want)
 				}
 			}
-			check(tt.text)
-			if _, err := journal.CommitSystemPrompt("editor text", "", ""); err != nil {
-				t.Fatalf("CommitSystemPrompt: %v", err)
+			check(journal, tt.text)
+			edited := literal
+			edited.Inference.SystemPrompt = "editor text"
+			if _, err := journal.CommitRuntime(&edited, ""); err != nil {
+				t.Fatalf("CommitRuntime edit: %v", err)
 			}
-			check("editor text")
-			if err := journal.AppendModelResolved(*laneModel(), "persisted model prompt"); err != nil {
-				t.Fatalf("AppendModelResolved: %v", err)
-			}
-			check("persisted model prompt")
 			current, err := journal.Replay()
 			if err != nil || len(current.RewindCuts) == 0 {
 				t.Fatalf("Replay = %+v, error = %v", current, err)
@@ -2031,17 +2174,7 @@ func TestResumeLiteralJournalProjection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PublishRewind: %v", err)
 			}
-			replay, err := fork.Replay()
-			if err != nil {
-				t.Fatalf("fork Replay: %v", err)
-			}
-			got, _, err := Resume(ResumeParams{Replay: replay, Models: laneModels(t)})
-			if err != nil {
-				t.Fatalf("fork Resume: %v", err)
-			}
-			if got, want := got.Inference.SystemPrompt, "persisted model prompt"; got != want {
-				t.Errorf("prefix prompt = %q, want %q", got, want)
-			}
+			check(fork, "editor text")
 		})
 	}
 }
@@ -2062,20 +2195,31 @@ func profileNoticeForTest(name string) llm.Message {
 func TestSystemProfileLifecycle(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".config", "yah", "sys")
+	dir := filepath.Join(home, "y", "lib", "internal", "cortex", "templates", "profiles")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	const (
-		profile = "concise.md"
-		initial = "\n# Custom {{.Tools}}\n\n  Preserve spacing.  \n"
-		updated = "# Changed on disk (headless: false)\n"
-		marked  = "<!-- yah:template -->\n# Changed on disk (headless: {{.Headless}})\n"
+		profile = "concise"
+		initial = "\n# Custom guidance\n\n  Preserve spacing.  \n"
+		marked  = "# Changed on disk (headless: {{.Headless}})\n"
 	)
-	path := filepath.Join(dir, profile)
+	if err := os.WriteFile(filepath.Join(dir, "default.md"), []byte("Default behavior."), 0o600); err != nil {
+		t.Fatalf("write default profile: %v", err)
+	}
+	path := filepath.Join(dir, profile+".md")
 	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write profile: %v", err)
 	}
+	if err := cortex.LoadPrompts(home); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	t.Cleanup(func() {
+		if err := cortex.LoadPrompts(empty); err != nil {
+			t.Error(err)
+		}
+	})
 	synctest.Test(t, func(t *testing.T) {
 		journals, err := store.NewStore(t.TempDir())
 		if err != nil {
@@ -2083,16 +2227,14 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		}
 		inference := laneInference("original prompt")
 		inference.Model.Personality = "original personality"
-		journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{
-			Inference: *inference,
-		})
+		journal, err := journals.CreateMain(testSessionID, store.Runtime{Inference: *inference})
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
 		}
 		provider := &laneProvider{}
 		running := startLaneAgent(t, Params{
 			SessionID:      testSessionID,
-			Inference:      inference,
+			Settings:       &store.Runtime{Inference: *inference},
 			Persister:      journal,
 			Tools:          []tools.Tool{tools.TaskTool()},
 			StandingPolicy: "standing policy",
@@ -2145,7 +2287,7 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		if result := requestSystemProfile(t, a, cortex.SystemProfileDefault); result.Err != nil || result.Status.SystemProfile != cortex.SystemProfileDefault {
 			t.Fatalf("select default = %+v, want default without error", result)
 		}
-		if got := runtimeStatusForTest(t, a); got.SystemProfile != cortex.SystemProfileDefault || !strings.Contains(got.SystemPrompt, "**Take initiative.**") || strings.Contains(got.SystemPrompt, initial) {
+		if got := runtimeStatusForTest(t, a); got.SystemProfile != cortex.SystemProfileDefault || !strings.Contains(got.SystemPrompt, "Default behavior.") || strings.Contains(got.SystemPrompt, initial) {
 			t.Errorf("runtime after selecting default = (%q, %q), want %q with default rather than custom guidance", got.SystemProfile, got.SystemPrompt, cortex.SystemProfileDefault)
 		}
 		synctest.Wait()
@@ -2164,7 +2306,7 @@ func TestSystemProfileLifecycle(t *testing.T) {
 			t.Errorf("default request messages = %#v, want %#v", got, want)
 		}
 		running.stop(t, false)
-		check := func(id, name, policy string, notices ...llm.Message) store.RuntimeBaseline {
+		check := func(id, name, policy string, notices ...llm.Message) *store.Runtime {
 			t.Helper()
 			journal, err := journals.OpenMain(id)
 			if err != nil {
@@ -2197,14 +2339,13 @@ func TestSystemProfileLifecycle(t *testing.T) {
 			if got, want := parts.String(), baseline.Inference.SystemPrompt; got != want {
 				t.Errorf("resumed parts = %q, want %q", got, want)
 			}
-			if name != profile && !strings.Contains(baseline.Inference.SystemPrompt, "**Take initiative.**") {
+			if name != profile && !strings.Contains(baseline.Inference.SystemPrompt, "Default behavior.") {
 				t.Errorf("resumed prompt = %q, want default guidance", baseline.Inference.SystemPrompt)
 			}
 			restored, err := New(t.Context(), &Params{
-				SessionID:     id,
-				Inference:     &baseline.Inference,
-				SystemProfile: baseline.SystemProfile,
-				Catalog:       stubCatalog(),
+				SessionID: id,
+				Settings:  baseline,
+				Catalog:   stubCatalog(),
 			})
 			if err != nil {
 				t.Fatalf("New resumed agent: %v", err)
@@ -2243,8 +2384,8 @@ func TestSystemProfileLifecycle(t *testing.T) {
 			if got, want := strings.HasSuffix(baseline.Inference.SystemPrompt, "original personality\n\ncurrent policy"), true; got != want {
 				t.Errorf("rewound prompt = %q, want current policy after personality", baseline.Inference.SystemPrompt)
 			}
-			if cut == 4 && !strings.Contains(baseline.Inference.SystemPrompt, updated) {
-				t.Errorf("rewound custom prompt = %q, want it to contain current profile %q", baseline.Inference.SystemPrompt, updated)
+			if cut == 4 && !strings.Contains(baseline.Inference.SystemPrompt, initial) {
+				t.Errorf("rewound custom prompt = %q, want it to contain current profile %q", baseline.Inference.SystemPrompt, initial)
 			}
 		}
 		forkJournal, err := journals.OpenMain(forkID)
@@ -2253,10 +2394,8 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		}
 		resumed := startLaneAgent(t, Params{
 			SessionID:      forkID,
-			Inference:      &forkBaseline.Inference,
-			SystemProfile:  forkBaseline.SystemProfile,
+			Settings:       forkBaseline,
 			Persister:      forkJournal,
-			ForkSession:    true,
 			StandingPolicy: "rebuilt policy",
 		}).agent
 		response := make(chan error, 1)
@@ -2270,7 +2409,7 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		if got, want := swapped.SystemProfile, profile; got != want {
 			t.Errorf("resumed system profile after model swap = %q, want %q", got, want)
 		}
-		if !strings.Contains(swapped.SystemPrompt, updated) || !strings.HasSuffix(swapped.SystemPrompt, "\n\nrebuilt policy") || strings.Contains(swapped.SystemPrompt, "original personality") {
+		if !strings.Contains(swapped.SystemPrompt, initial) || !strings.HasSuffix(swapped.SystemPrompt, "\n\nrebuilt policy") || strings.Contains(swapped.SystemPrompt, "original personality") {
 			t.Errorf("swapped prompt = %q, want current custom guidance and rebuilt policy without previous personality", swapped.SystemPrompt)
 		}
 		if got, want := check(forkID, profile, "ignored for captured prompt", customNotice, forkNotice).Inference.SystemPrompt, swapped.SystemPrompt; got != want {
@@ -2286,9 +2425,6 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		}
 		if got, want := check(forkID, profile, "ignored for captured prompt", customNotice, forkNotice).Inference.SystemPrompt, edited; got != want {
 			t.Errorf("edited fork prompt = %q, want %q", got, want)
-		}
-		if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
-			t.Fatalf("rewrite profile: %v", err)
 		}
 		if result := requestSystemProfile(t, resumed, profile); result.Err != nil || result.Status.SystemProfile != profile {
 			t.Fatalf("reselect custom = %+v, want %q without error", result, profile)
@@ -2306,19 +2442,8 @@ func TestSystemProfileLifecycle(t *testing.T) {
 		if result := requestSystemProfile(t, resumed, profile); result.Err != nil || result.Status.SystemProfile != profile {
 			t.Fatalf("reselect unchanged custom = %+v, want %q without error", result, profile)
 		}
-		if err := os.WriteFile(path, []byte("<!-- yah:template -->\n{{.UnknownField}}"), 0o600); err != nil {
-			t.Fatalf("write invalid template: %v", err)
-		}
-		result := requestSystemProfile(t, resumed, profile)
-		var execErr template.ExecError
-		if !errors.As(result.Err, &execErr) || execErr.Name != path || result.Status.SystemPrompt != reselected.SystemPrompt || result.Status.SystemProfile != profile {
-			t.Errorf("invalid template result = %+v, want execution error from %q and unchanged prompt and profile", result, path)
-		}
-		if err := os.Remove(path); err != nil {
-			t.Fatalf("remove profile: %v", err)
-		}
-		if result := requestSystemProfile(t, resumed, profile); !errors.Is(result.Err, os.ErrNotExist) || result.Status.SystemProfile != profile {
-			t.Errorf("missing profile result = %+v, want current %q and %v", result, profile, os.ErrNotExist)
+		if result := requestSystemProfile(t, resumed, "missing"); !errors.Is(result.Err, cortex.ErrUnknownSystemProfile) || result.Status.SystemProfile != profile {
+			t.Errorf("missing profile result = %+v, want current %q and %v", result, profile, cortex.ErrUnknownSystemProfile)
 		}
 		if got := runtimeStatusForTest(t, resumed); got.SystemPrompt != reselected.SystemPrompt || got.SystemProfile != profile {
 			t.Errorf("prompt and profile after failed reload = (%q, %q), want (%q, %q)", got.SystemPrompt, got.SystemProfile, reselected.SystemPrompt, profile)
@@ -2349,7 +2474,7 @@ func TestSystemProfileNoticeWithoutPersister(t *testing.T) {
 			InitialHistory: []llm.Message{llm.UserMessage("prior question"), {Role: llm.RoleAssistant, Text: "prior answer"}},
 			HTTPClient:     testClient(t, scriptHandler{complete: provider.respond}),
 		}).agent
-		if result := requestSystemProfile(t, a, cortex.SystemProfileSocratic); result.Err != nil || result.Status.SystemProfile != cortex.SystemProfileSocratic {
+		if result := requestSystemProfile(t, a, "socratic"); result.Err != nil || result.Status.SystemProfile != "socratic" {
 			t.Fatalf("select socratic = %+v, want socratic without error", result)
 		}
 		if _, err := a.Chat(t.Context(), "continue"); err != nil {
@@ -2366,7 +2491,7 @@ func TestSystemProfileNoticeWithoutPersister(t *testing.T) {
 			llm.UserMessage(a.harnessContext),
 			llm.UserMessage("prior question"),
 			{Role: llm.RoleAssistant, Text: "prior answer"},
-			llm.UserMessage(profileNoticeForTest(cortex.SystemProfileSocratic).Text),
+			llm.UserMessage(profileNoticeForTest("socratic").Text),
 			llm.UserMessage("continue"),
 		}
 		if got, want := requests[0].Messages, wantMessages; !reflect.DeepEqual(got, want) {
@@ -2399,7 +2524,7 @@ func TestSystemProfileRejection(t *testing.T) {
 			synctest.Wait()
 			depositTestMessage(t, a, BusMessage{Content: "pending"})
 			assertSystemProfileRejection(t, a, ErrAdmissionBusy)
-			if got, want := len(persister.systemPrompts), 0; got != want {
+			if got, want := len(persister.runtimes), 0; got != want {
 				t.Errorf("prompt records after rejected selections = %d, want %d", got, want)
 			}
 		})
@@ -2411,7 +2536,7 @@ func TestSystemProfileRejection(t *testing.T) {
 	}{
 		{
 			name:   "Literal",
-			params: Params{PromptPolicy: store.PromptLiteral},
+			params: Params{Settings: &store.Runtime{Inference: *laneInference(""), PromptPolicy: store.PromptLiteral}},
 			err:    ErrSystemProfileLiteral,
 		},
 		{
@@ -2426,7 +2551,7 @@ func TestSystemProfileRejection(t *testing.T) {
 				tt.params.Persister = persister
 				a := startLaneAgent(t, tt.params).agent
 				assertSystemProfileRejection(t, a, tt.err)
-				if got, want := len(persister.systemPrompts), 0; got != want {
+				if got, want := len(persister.runtimes), 0; got != want {
 					t.Errorf("prompt records after rejected selection = %d, want %d", got, want)
 				}
 			})
@@ -2439,7 +2564,7 @@ func assertSystemProfileRejection(t *testing.T, a *Agent, wantErr error) {
 	before := runtimeStatusForTest(t, a)
 	synctest.Wait()
 	beforeHistory := slices.Clone(a.history)
-	result := requestSystemProfile(t, a, cortex.SystemProfileSocratic)
+	result := requestSystemProfile(t, a, "socratic")
 	if got, want := result.Status.SystemProfile, cortex.SystemProfileDefault; got != want {
 		t.Errorf("rejected selection profile = %q, want %q", got, want)
 	}

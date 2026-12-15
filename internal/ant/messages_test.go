@@ -163,18 +163,16 @@ func TestToolRoundTrip(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	const session = "11111111-1111-4111-8111-111111111111"
-	journal, err := st.CreateMain(session, store.RuntimeBaseline{
-		Inference: store.InferenceSettings{
-			Model: llm.Model{
-				ModelID:         c.model,
-				Backend:         llm.Ant,
-				URI:             srv.URL,
-				MaxOutputTokens: 2048,
-				ContextWindow:   1000000,
-			},
-			SystemPrompt: "system",
+	journal, err := st.CreateMain(session, store.Runtime{Inference: store.InferenceSettings{
+		Model: llm.Model{
+			ModelID:         c.model,
+			Backend:         llm.Ant,
+			URI:             srv.URL,
+			MaxOutputTokens: 2048,
+			ContextWindow:   1000000,
 		},
-	})
+		SystemPrompt: "system",
+	}})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}

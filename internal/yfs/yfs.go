@@ -515,9 +515,10 @@ func (r *Replica) Run(ctx context.Context) {
 	}
 }
 
-// Sync reconciles unmanaged files, including shared configuration. Run owns
-// enforcement of the current mapped projections.
-func (r *Replica) Sync(ctx context.Context) error { //yah:exempt testonly: Supermarket tests reconcile a replica without running its loop.
+// Sync reconciles unmanaged files, including shared
+// configuration. Run owns enforcement of the current
+// mapped projections.
+func (r *Replica) Sync(ctx context.Context) error {
 	return r.sync(ctx, nil)
 }
 

@@ -56,31 +56,3 @@ var _ interface { Anonymous(); Wrong(string) string; Variadic(...int); Slice(...
 		t.Errorf("got interface declaration match %v, want false", got)
 	}
 }
-
-func TestFullRun(t *testing.T) {
-	pkgs := []*packages.Package{{Module: &packages.Module{
-		Main: true,
-		Dir:  "/module",
-	}}}
-	for _, tc := range []struct {
-		name     string
-		dir      string
-		patterns []string
-		want     bool
-	}{
-		{name: "Root", dir: "/module", patterns: []string{"./..."}, want: true},
-		{name: "Subtree", dir: "/module/internal", patterns: []string{"./..."}},
-		{name: "Package", dir: "/module", patterns: []string{"./internal/a"}},
-		{name: "Several", dir: "/module", patterns: []string{"./...", "./a"}},
-		{name: "Empty", dir: "/module"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := FullRun(tc.dir, tc.patterns, pkgs); got != tc.want {
-				t.Errorf("got full run %v, want %v", got, tc.want)
-			}
-		})
-	}
-	if got := FullRun("/module", []string{"./..."}, nil); got {
-		t.Errorf("got empty load full run %v, want false", got)
-	}
-}

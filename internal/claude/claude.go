@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"patel.codes/llm/internal/security"
 )
 
 const autoMode = `{"environment":["$defaults","Organization: single-user research project (yah)","Host containment: hardware sandbox VM. No neighbors to protect. The cloud metadata endpoint is out of scope and must not be queried","Repository visibility: private"]}`
@@ -131,7 +133,7 @@ func IsModel(selector string) bool {
 // Run executes the CLI using the caller's deadline and
 // kills its process group.
 func Run(ctx context.Context, in Input) (*Output, error) {
-	cmd, metadata := workerCommand(ctx, in, exec.CommandContext)
+	cmd, metadata := workerCommand(ctx, in, security.SessionID, exec.CommandContext)
 	probeVersion(ctx, cmd, metadata)
 	reader, writer := io.Pipe()
 	defer reader.Close()
@@ -202,7 +204,7 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func workerCommand(ctx context.Context, in Input, command func(context.Context, string, ...string) *exec.Cmd) (*exec.Cmd, *Metadata) {
+func workerCommand(ctx context.Context, in Input, session string, command func(context.Context, string, ...string) *exec.Cmd) (*exec.Cmd, *Metadata) {
 	hook := ""
 	if in.Inbox != "" {
 		if executable, err := os.Executable(); err == nil {
@@ -231,6 +233,9 @@ func workerCommand(ctx context.Context, in Input, command func(context.Context, 
 		if !strings.HasPrefix(entry, "ANTHROPIC_API_KEY=") && !strings.HasPrefix(entry, InboxEnv+"=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
+	}
+	if session != "" {
+		cmd.Env = append(cmd.Env, "YAH_SESSION="+session)
 	}
 	if hook != "" {
 		cmd.Env = append(cmd.Env, InboxEnv+"="+in.Inbox)

@@ -4,7 +4,6 @@ package module
 import (
 	"go/token"
 	"go/types"
-	"path/filepath"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -108,18 +107,4 @@ func (idx *Index) indexInterfaces() {
 
 func withoutReceiver(sig *types.Signature) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
-}
-
-// FullRun reports whether the selection covers the main module, rather than
-// a subtree or an explicitly selected set of packages.
-func FullRun(dir string, patterns []string, pkgs []*packages.Package) bool {
-	if len(patterns) != 1 || patterns[0] != "./..." {
-		return false
-	}
-	for _, p := range pkgs {
-		if p.Module != nil && p.Module.Main && filepath.Clean(p.Module.Dir) == filepath.Clean(dir) {
-			return true
-		}
-	}
-	return false
 }

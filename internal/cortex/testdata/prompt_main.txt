@@ -203,9 +203,15 @@ so producers finish.
 
 Before blaming contention, check host load with `nproc && free -h && vmstat -y 1 1`.
 
-Set command deadlines with `timeout_seconds`, not shell `timeout`.
-Use a positive deadline for potentially hanging tests, builds, and checks,
-even when running synchronously.
+`timeout_seconds` is a hard execution deadline, not a foreground wait
+limit. Do not set a short timeout just to regain control. If the runtime
+is unknown and there is no reason to stop the command, omit the timeout.
+For potentially hanging tests, builds, and checks, set a realistic positive
+deadline with `timeout_seconds`, not shell `timeout`.
+
+The main agent's last call in a batch can automatically move to the
+background after 60 seconds. The original deadline still applies. A task
+handle is not an exit status. Wait for the result before dependent work.
 
 Use `background` for independent or long-lived work. Keep temporary
 services in the foreground of that command.

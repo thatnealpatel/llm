@@ -450,7 +450,7 @@ func (p *proxy) servePeer(w http.ResponseWriter, r *http.Request, fqdn string) {
 
 	if strings.HasPrefix(r.URL.Path, "/v1/") {
 		if isWebSocketUpgrade(r) && llm.Backend(r.Header.Get(security.HeaderBackend)) == llm.Codex {
-			p.serveCodexWebSocket(w, r, identity)
+			p.serveCodexWebSocket(w, r, identity, fqdn)
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
@@ -461,7 +461,7 @@ func (p *proxy) servePeer(w http.ResponseWriter, r *http.Request, fqdn string) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		p.serveInference(w, r, identity)
+		p.serveInference(w, r, identity, fqdn)
 		return
 	}
 
@@ -509,7 +509,7 @@ func (p *proxy) servePeer(w http.ResponseWriter, r *http.Request, fqdn string) {
 	http.Error(w, "not found", http.StatusNotFound)
 }
 
-func (p *proxy) serveInference(w http.ResponseWriter, r *http.Request, identity string) {
+func (p *proxy) serveInference(w http.ResponseWriter, r *http.Request, identity, fqdn string) {
 	backend := r.Header.Get(security.HeaderBackend)
 	session := r.Header.Get(security.HeaderSession)
 	if _, err := uuid.Parse(session); err != nil {
@@ -523,6 +523,7 @@ func (p *proxy) serveInference(w http.ResponseWriter, r *http.Request, identity 
 	}()
 
 	meta := relayMeta{
+		fqdn:    fqdn,
 		peer:    identity,
 		session: session,
 		backend: backend,
@@ -1045,7 +1046,16 @@ func (p *proxy) serveInferenceCodex(w http.ResponseWriter, r *http.Request, meta
 				"read_err", readErr)
 			resp.Body = replayCodexResponseBody(prefix, nil, resp.Body, readErr)
 		}
-		p.relayResponse(w, resp, meta, p.extractCodexUsage)
+		notified := false
+		p.relayResponse(w, resp, meta, func(data []byte, meta relayMeta) {
+			p.extractCodexUsage(data, meta)
+			if !notified && bytes.Contains(data, []byte(`"error"`)) {
+				if reason := codexBlockReason(resp.StatusCode, data); reason != "" {
+					notified = true
+					p.notifyCodexBlock(meta, reason)
+				}
+			}
+		})
 		return
 	}
 }
@@ -1156,17 +1166,45 @@ func (p *proxy) releaseInference() {
 	<-p.inference
 }
 
+type codexErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 type codexErrorEnvelope struct {
-	Type  string `json:"type"`
-	Code  string `json:"code"`
-	Error struct {
-		Code string `json:"code"`
-	} `json:"error"`
+	Type     string           `json:"type"`
+	Code     string           `json:"code"`
+	Error    codexErrorDetail `json:"error"`
 	Response struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
+		Error codexErrorDetail `json:"error"`
 	} `json:"response"`
+}
+
+// Only report explicit prompt blocks, never arbitrary
+// provider text.
+func codexBlockReason(status int, data []byte) string {
+	var env codexErrorEnvelope
+	if json.Unmarshal(data, &env) != nil {
+		return ""
+	}
+	switch env.Type {
+	case "", "error", "response.failed":
+	default:
+		return ""
+	}
+	detail := env.Error
+	if detail.Code == "" {
+		detail = env.Response.Error
+	}
+	switch detail.Code {
+	case "cyber_policy":
+		return "Cyber policy"
+	case "invalid_request_error":
+		if detail.Message == "Request blocked." && !llm.IsRetryable(status) {
+			return "Request blocked"
+		}
+	}
+	return ""
 }
 
 type codexProbeBody struct {
@@ -1912,6 +1950,7 @@ func (p *proxy) inferenceRoundTrip(ctx context.Context, transport http.RoundTrip
 // records. Zero value disables accounting
 // for non-inference relays.
 type relayMeta struct {
+	fqdn    string
 	peer    string
 	session string
 	backend string

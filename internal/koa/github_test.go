@@ -56,7 +56,7 @@ func TestIssueCreateUsesOnlyLocalProvenance(t *testing.T) {
 	if err := k.issueCreate(t.Context(), []string{"target-owner/target-repo", "-title", "Title", "-body", "Body"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "Body\n\nYah-Session: session-123\nYah-Source: " + remote + "@" + head[:12]
+	want := "Body\n\n`Yah-Session: session-123`\nYah-Source: " + remote + "@" + head[:12]
 	if gotBody != want {
 		t.Errorf("issue body = %q; want %q", gotBody, want)
 	}
@@ -72,7 +72,7 @@ func TestProvenanceStampsGerritSource(t *testing.T) {
 
 	k := &koa{env: &Env{SessionTag: "Yah-Session: session-123"}}
 	got := k.provenance(t.Context(), "target-owner/target-repo")
-	want := "\n\nYah-Session: session-123\nYah-Source: " + remote + "@" + head[:12]
+	want := "\n\n`Yah-Session: session-123`\nYah-Source: " + remote + "@" + head[:12]
 	if got != want {
 		t.Errorf("provenance = %q; want %q", got, want)
 	}
@@ -87,7 +87,7 @@ func TestProvenanceOmitsSameRepositorySource(t *testing.T) {
 
 	k := &koa{env: &Env{SessionTag: "Yah-Session: session-123"}}
 	got := k.provenance(t.Context(), "target-owner/target-repo")
-	want := "\n\nYah-Session: session-123"
+	want := "\n\n`Yah-Session: session-123`"
 	if got != want {
 		t.Errorf("provenance = %q; want %q", got, want)
 	}
@@ -101,7 +101,7 @@ func TestProvenancePreservesSessionWhenHeadUnavailable(t *testing.T) {
 
 	k := &koa{env: &Env{SessionTag: "Yah-Session: session-123"}}
 	got := k.provenance(t.Context(), "target/repo")
-	if got != "\n\nYah-Session: session-123" {
+	if got != "\n\n`Yah-Session: session-123`" {
 		t.Errorf("provenance = %q; want session marker only", got)
 	}
 	if strings.Contains(got, "Yah-Source") {

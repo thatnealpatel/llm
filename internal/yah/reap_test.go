@@ -3,8 +3,10 @@ package yah
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -92,5 +94,33 @@ func TestWorkspaceNeedsForgetRepositoryPointer(t *testing.T) {
 		if got != tc.forget || !errors.Is(err, tc.err) {
 			t.Errorf("pointer %q: got (%v, %v), want (%v, %v)", tc.pointer, got, err, tc.forget, tc.err)
 		}
+	}
+}
+
+func TestClaudeSessionEnd(t *testing.T) {
+	home := mainTestHome(t)
+	const id = "a600f927-4a15-4518-bc84-773a289e13dd"
+	session := filepath.Join(home, ".yah", "jj", id)
+	workspace := filepath.Join(session, "workspaces", "abc2345")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hook := func(sessionID string) error {
+		input := strings.NewReader(`{"hook_event_name":"SessionEnd","session_id":"` + sessionID + `"}`)
+		return Main(t.Context(), []string{"claude-hook"}, input, io.Discard, io.Discard, nil)
+	}
+	for _, invalid := range []string{"", "../jj/" + id} {
+		if err := hook(invalid); err == nil {
+			t.Errorf("accepted invalid session ID %q", invalid)
+		}
+	}
+	if err := hook(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(workspace); err != nil {
+		t.Errorf("workspace removed at session end: %v", err)
+	}
+	if marked, err := inspectReapMarker(filepath.Join(session, ".reap", "abc2345")); err != nil || !marked {
+		t.Errorf("marker = %v, %v; want true, nil", marked, err)
 	}
 }

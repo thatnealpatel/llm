@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -16,24 +15,16 @@ func (m *model) enterSystemPicker() tea.Cmd {
 	if m.busy {
 		return m.printBlock(hintBlock{"system: finish current work before changing"})
 	}
-	names, err := cortex.SystemProfiles()
-	if err != nil {
-		return m.printBlock(errorBlock{"system: list profiles: " + sanitizePreviewLine(err.Error())})
+	names := cortex.SystemProfiles()
+	// Presentation puts default first without changing catalog
+	// ordering.
+	if i := slices.Index(names, cortex.SystemProfileDefault); i > 0 {
+		copy(names[1:i+1], names[:i])
+		names[0] = cortex.SystemProfileDefault
 	}
 	current := slices.Index(names, cmp.Or(m.runtimeStatus.SystemProfile, cortex.SystemProfileDefault))
-	openPicker(m, "system — ↑/↓ to choose, enter to switch, esc to cancel", names, current, systemProfileLabel, (*model).setSystemProfile)
+	openPicker(m, "system — ↑/↓ to choose, enter to switch, esc to cancel", names, current, sanitizePreviewLine, (*model).setSystemProfile)
 	return nil
-}
-
-func systemProfileLabel(name string) string {
-	stem, ok := strings.CutSuffix(name, ".md")
-	if ok && cortex.IsBuiltInSystemProfile(stem) {
-		if stem == "" {
-			return name
-		}
-		return stem + " (file)"
-	}
-	return sanitizePreviewLine(stem)
 }
 
 func (m *model) setSystemProfile(name string) tea.Cmd {

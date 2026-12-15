@@ -332,7 +332,7 @@ func (c *Client) stream(ctx context.Context, req *llm.Request, cb llm.StreamCall
 					attrs = append(attrs, slog.Duration("backoff", llm.BackoffDelay(attempt, c.backoffBase)))
 				}
 				attrs = append(attrs, streamLogAttrs(out)...)
-				var se *streamError
+				var se *StreamError
 				if errors.As(perr, &se) && len(se.Fields) > 0 {
 					attrs = append(attrs, slog.Any("error_fields", se.Fields))
 				}
@@ -598,7 +598,7 @@ func decodeHTTPError(status int, body []byte) (code string, err error) {
 			ep = env.Response.Error
 		}
 		if ep != nil {
-			return ep.Code, &streamError{
+			return ep.Code, &StreamError{
 				Code:     ep.Code,
 				Message:  ep.Message,
 				PlanType: ep.PlanType,

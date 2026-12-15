@@ -35,7 +35,7 @@ var (
 	bashSchema = Parameters{
 		Properties: map[string]Property{
 			"command":         {Type: "string", Description: "Shell command to execute"},
-			"background":      {Type: "string", Description: "Omit to wait for completion. To run asynchronously, supply a slug (1-64 ASCII letters, digits, dots, underscores, or hyphens, starting with a letter or digit)."},
+			"background":      {Type: "string", Description: "Omit to wait (eligible main-agent calls automatically background after 60 seconds). To run asynchronously, supply a slug (1-64 ASCII letters, digits, dots, underscores, or hyphens, starting with a letter or digit)."},
 			"timeout_seconds": {Type: "integer", Description: "Command timeout in seconds (0 disables the deadline in either mode). Defaults to 0 in the foreground and 900 in the background."},
 		},
 		Required: []string{"command"},
@@ -63,10 +63,6 @@ func BashTool() *Bash {
 }
 
 type Bash struct {
-	// PrepareLakeBuild runs before a command containing "lake
-	// build". dir is the tool's assigned working directory.
-	PrepareLakeBuild func(ctx context.Context, dir string) error
-
 	definition *Definition
 	ownerScope string
 }
@@ -141,11 +137,6 @@ func (b *Bash) RunCommand(ctx context.Context, command string) Result {
 	scope, scopeErr := scopeFromContext(ctx)
 	if scopeErr != nil {
 		return Result{Error: scopeErr}
-	}
-	if b.PrepareLakeBuild != nil && strings.Contains(command, "lake build") {
-		if err := b.PrepareLakeBuild(ctx, scope.root); err != nil {
-			return Result{Error: err}
-		}
 	}
 	return b.execute(ctx, command, scope.root)
 }

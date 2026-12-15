@@ -32,7 +32,7 @@ var (
 // Predicate returns Gemini decision-1's probability that question holds
 // for input. proxyURL is the relay root (without /v1); a nil client uses
 // http.DefaultClient.
-func Predicate(ctx context.Context, client *http.Client, proxyURL, input, question string) (float64, error) { //yah:exempt testonly: #1547 lands the first caller.
+func Predicate(ctx context.Context, client *http.Client, proxyURL, input, question string) (float64, error) {
 	body := struct {
 		Model     string              `json:"model"`
 		Input     string              `json:"input"`
@@ -97,7 +97,7 @@ func postOpenCode(ctx context.Context, client *http.Client, proxyURL, endpoint s
 // Embeddings returns Qwen3 embedding-8b vectors in input order, using response
 // indices rather than record order. An empty batch returns an empty result
 // without making a request. proxyURL and client work as in [Predicate].
-func Embeddings(ctx context.Context, client *http.Client, proxyURL string, input []string) ([][]float32, error) { //yah:exempt testonly: #1547 lands the first caller.
+func Embeddings(ctx context.Context, client *http.Client, proxyURL string, input []string) ([][]float32, error) {
 	if len(input) == 0 {
 		return [][]float32{}, nil
 	}

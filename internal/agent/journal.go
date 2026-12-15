@@ -414,42 +414,24 @@ func (a *Agent) applyJournalMutation(request *journalMutation) {
 		a.view = viewFromSnapshot(snapshot)
 	}
 	a.history = append(a.history, request.history...)
-	switch {
-	case request.effort != nil:
-		a.sessEffort = *request.effort
-	case request.thinkingBudget != nil:
-		a.sessThinkingBudget = *request.thinkingBudget
-	// A model swap carries the prompt
-	// guidance it rebuilt, so its arm
-	// precedes the prompt-only arm.
-	case request.model != nil:
-		a.model = request.model
-		a.compactionOverride = nil
-		if a.id != "" {
-			a.childCompactionDefault = request.model.CompactionThreshold()
-		}
-		a.provider = request.provider
-		a.systemPrompt = *request.systemPrompt
-		a.sessEffort = ""
-		a.sessThinkingBudget = 0
-		a.sessSpeedMode = llm.Standard
-		a.sessSpeedRecursive = false
-		a.caps = cloneCaps(request.caps)
-		a.contextConfig++
-		a.contextFill = 0
-		a.contextMetrics = false
-		a.preflightRequired = true
-		a.status.modelName = request.model.ModelID
-	case request.systemPrompt != nil:
-		if a.systemPrompt != *request.systemPrompt {
+	if request.runtime != nil {
+		swapped := request.provider != nil
+		if swapped || a.settings.Inference.SystemPrompt != request.runtime.Inference.SystemPrompt {
 			a.contextConfig++
 		}
-		a.systemPrompt = *request.systemPrompt
-		if request.systemProfile != nil {
-			a.systemProfile = *request.systemProfile
+		a.settings = request.runtime
+		if swapped {
+			model := &a.settings.Inference.Model
+			if a.id != "" {
+				a.childCompactionDefault = model.CompactionThreshold()
+			}
+			a.provider = request.provider
+			a.caps = cloneCaps(request.caps)
+			a.contextFill = 0
+			a.contextMetrics = false
+			a.preflightRequired = true
+			a.status.modelName = model.ModelID
 		}
-	case request.compactionSetting != nil:
-		a.compactionOverride = request.compactionSetting
 	}
 	if request.turn != nil {
 		if request.final {
@@ -469,25 +451,8 @@ func (a *Agent) appendRecord(request *journalMutation) (*store.ContextSnapshot, 
 	}
 	var err error
 	switch {
-	case request.effort != nil:
-		err = a.persister.AppendEffort(*request.effort)
-	case request.thinkingBudget != nil:
-		err = a.persister.AppendThinkingBudget(*request.thinkingBudget)
-	// A model swap carries the prompt
-	// guidance it rebuilt, so its arm
-	// precedes the prompt-only arm.
-	case request.model != nil:
-		err = a.persister.AppendModelResolved(*request.model, *request.systemPrompt)
-	case request.systemPrompt != nil:
-		profile := a.systemProfile
-		if request.systemProfile != nil {
-			profile = *request.systemProfile
-		}
-		return a.persister.CommitSystemPrompt(*request.systemPrompt, profile, request.announcement)
-	case request.compactionSetting != nil:
-		if persister, ok := a.persister.(ContextPersister); ok {
-			err = persister.AppendCompactionSetting(*request.compactionSetting)
-		}
+	case request.runtime != nil:
+		return a.persister.CommitRuntime(request.runtime, request.announcement)
 	case request.diagnostic != "":
 		err = a.persister.AppendDiagnostic(request.diagnostic, request.data)
 	case len(request.messages) > 1:

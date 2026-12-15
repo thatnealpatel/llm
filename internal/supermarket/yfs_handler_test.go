@@ -749,6 +749,29 @@ func TestYFSDiscoveryHTTP(t *testing.T) {
 		fmt.Sprintf(`{"cursor":%q,"seq":5}`, epoch+":5"))
 	yfsHTTP(t, server, "PUT", "/yfs/v1/file?path=q/last&mode=0644", "later", 200)
 	server.Close()
+
+	// Bypass admission to model a revision
+	// accepted before profiles left YFS.
+	const profile = ".config/yah/sys/system.md"
+	object, err := a.stage(strings.NewReader("profile"), 7)
+	if err != nil {
+		t.Fatalf("stage profile fixture: %v", err)
+	}
+	tx, err := a.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("begin profile fixture: %v", err)
+	}
+	defer tx.Rollback()
+	if _, err := a.record(t.Context(), tx, yfsEntry{
+		Path: profile,
+		Size: 7,
+		Mode: 0o644,
+	}, object, "sandbox"); err != nil {
+		t.Fatalf("record profile fixture: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit profile fixture: %v", err)
+	}
 	if err := closeA(); err != nil {
 		t.Fatal(err)
 	}
@@ -760,23 +783,24 @@ func TestYFSDiscoveryHTTP(t *testing.T) {
 			{"seq":5,"path":"a/run","size":7,"mode":493,"deleted":false},
 			{"seq":6,"path":"q/last","size":5,"mode":420,"deleted":false},
 			{"seq":3,"path":"q/notes","size":6,"mode":420,"deleted":false}
-		]}`, epoch+":6", epoch+":6"))
+		]}`, epoch+":7", epoch+":7"))
 	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":0")+"&limit=2", "", 200),
 		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":true,"entries":[
 			{"seq":1,"path":"a/bin","size":7,"mode":493,"deleted":false},
 			{"seq":3,"path":"q/notes","size":6,"mode":420,"deleted":false}
-		]}`, epoch+":3", epoch+":6"))
+		]}`, epoch+":3", epoch+":7"))
 	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":3")+"&limit=1", "", 200),
 		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":true,"entries":[
 			{"seq":4,"path":"a/note","size":0,"mode":0,"deleted":true}
-		]}`, epoch+":4", epoch+":6"))
-	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":4"), "", 200),
-		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":false,"entries":[
+		]}`, epoch+":4", epoch+":7"))
+	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":4")+"&limit=2", "", 200),
+		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":true,"entries":[
 			{"seq":5,"path":"a/run","size":7,"mode":493,"deleted":false},
 			{"seq":6,"path":"q/last","size":5,"mode":420,"deleted":false}
-		]}`, epoch+":6", epoch+":6"))
-	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":6"), "", 200),
-		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":false,"entries":[]}`, epoch+":6", epoch+":6"))
+		]}`, epoch+":6", epoch+":7"))
+	yfsWantJSON(t, yfsHTTP(t, server, "GET", "/yfs/v1/changes?after="+url.QueryEscape(epoch+":6")+"&limit=1", "", 200),
+		fmt.Sprintf(`{"cursor":%q,"head":%q,"more":false,"entries":[]}`, epoch+":7", epoch+":7"))
+	yfsHTTP(t, server, "GET", "/yfs/v1/file?path="+url.QueryEscape(profile)+"&rev="+url.QueryEscape(epoch+":7"), "", http.StatusForbidden)
 	if got := string(yfsHTTP(t, server, "GET", "/yfs/v1/file?path=q/notes&rev="+url.QueryEscape(epoch+":3"), "", 200)); got != "new q\n" {
 		t.Errorf("new letter revision after restart = %q, want %q", got, "new q\n")
 	}

@@ -1,10 +1,7 @@
 package tui
 
 import (
-	"cmp"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,25 +11,26 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"patel.codes/llm/internal/agent"
+	"patel.codes/llm/internal/cortex"
 )
 
 func TestSystemPickerMenu(t *testing.T) {
-	writeTestSystemProfiles(t, "review.md", "debug.v2.md", "default.md")
+	writeTestSystemProfiles(t, "review.md", "debug.v2.md", "alpha.md")
 	for _, tt := range []struct {
 		name    string
 		profile string
 		rows    string
 	}{
-		{name: "Unset", rows: "> default  (current)\n  socratic\n  dogfood\n  debug.v2\n  default (file)\n  review"},
+		{name: "Unset", rows: "> default  (current)\n  alpha\n  debug.v2\n  review"},
 		{
 			name:    "Default",
 			profile: "default",
-			rows:    "> default  (current)\n  socratic\n  dogfood\n  debug.v2\n  default (file)\n  review",
+			rows:    "> default  (current)\n  alpha\n  debug.v2\n  review",
 		},
 		{
 			name:    "Custom",
-			profile: "review.md",
-			rows:    "  default\n  socratic\n  dogfood\n  debug.v2\n  default (file)\n> review  (current)",
+			profile: "review",
+			rows:    "  default\n  alpha\n  debug.v2\n> review  (current)",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -46,25 +44,33 @@ func TestSystemPickerMenu(t *testing.T) {
 	}
 }
 
-func writeTestSystemProfiles(t *testing.T, names ...string) string {
+func writeTestSystemProfiles(t *testing.T, names ...string) {
 	t.Helper()
 	dir := testSystemProfileDir(t)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create profiles directory: %v", err)
 	}
-	for _, name := range names {
+	for _, name := range append([]string{"default.md"}, names...) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("Test guidance."), 0o600); err != nil {
 			t.Fatalf("write profile %s: %v", name, err)
 		}
 	}
-	return dir
+	if err := cortex.LoadPrompts(os.Getenv("HOME")); err != nil {
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	t.Cleanup(func() {
+		if err := cortex.LoadPrompts(empty); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func testSystemProfileDir(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	return filepath.Join(home, ".config", "yah", "sys")
+	return filepath.Join(home, "y", "lib", "internal", "cortex", "templates", "profiles")
 }
 
 func openTestSystemPicker(t *testing.T, m *model) {
@@ -77,7 +83,7 @@ func openTestSystemPicker(t *testing.T, m *model) {
 
 func TestSystemPickerSelectUsesAgentOwner(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	writeTestSystemProfiles(t, "review.md")
+	writeTestSystemProfiles(t, "review.md", "dogfood.md")
 	a := newTestAgent(t, &agent.Params{})
 	m := newOwnedTestModel(t, a, nil, "", "", Params{})
 	m.width = 80
@@ -85,8 +91,8 @@ func TestSystemPickerSelectUsesAgentOwner(t *testing.T) {
 		row     int
 		profile string
 	}{
-		{row: 2, profile: "dogfood"},
-		{row: 3, profile: "review.md"},
+		{row: 1, profile: "dogfood"},
+		{row: 2, profile: "review"},
 		{row: 0, profile: "default"},
 	} {
 		openTestSystemPicker(t, &m)
@@ -135,7 +141,7 @@ func checkSystemPickerStatus(t *testing.T, m model, profile string) {
 	t.Helper()
 	bar := ansi.Strip(m.statusBar())
 	indicator := " (review)"
-	if got, want := strings.Contains(bar, indicator), profile == "review.md"; got != want {
+	if got, want := strings.Contains(bar, indicator), profile == "review"; got != want {
 		t.Errorf("status = %q, want presence of %q = %t", bar, indicator, want)
 	}
 	if strings.Contains(bar, " (default)") {
@@ -143,7 +149,7 @@ func checkSystemPickerStatus(t *testing.T, m model, profile string) {
 	}
 }
 
-func TestSystemPickerListError(t *testing.T) {
+func TestProfileDirectoryError(t *testing.T) {
 	dir := testSystemProfileDir(t)
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		t.Fatalf("create config directory: %v", err)
@@ -151,41 +157,8 @@ func TestSystemPickerListError(t *testing.T) {
 	if err := os.WriteFile(dir, nil, 0o600); err != nil {
 		t.Fatalf("block profile directory: %v", err)
 	}
-	m := newTestModel(t)
-	m.width = 80
-	m.handleSlash("/system")
-	if got, want := m.overlay, overlayNone; got != want {
-		t.Errorf("overlay = %d, want %d", got, want)
-	}
-	if got := strings.Join(*m.scrollback, "\n"); !strings.Contains(got, "system: list profiles:") {
-		t.Errorf("scrollback = %q, want list failure", got)
-	}
-}
-
-func TestSystemPickerApplyError(t *testing.T) {
-	dir := writeTestSystemProfiles(t, "review.md")
-	a := newTestAgent(t, &agent.Params{})
-	m := newOwnedTestModel(t, a, nil, "", "", Params{})
-	m.width = 80
-	openTestSystemPicker(t, &m)
-	if err := os.Remove(filepath.Join(dir, "review.md")); err != nil {
-		t.Fatalf("remove listed profile: %v", err)
-	}
-	msg := requireSystemPickerResult(t, selectPickerRow(&m, 3))
-	if !errors.Is(msg.Err, fs.ErrNotExist) {
-		t.Errorf("apply error = %v, want %v", msg.Err, fs.ErrNotExist)
-	}
-	m, _ = updateModel(m, msg)
-	if got := strings.Join(*m.scrollback, "\n"); !strings.Contains(got, "system: ") || strings.Contains(got, "system prompt updated") {
-		t.Errorf("scrollback = %q, want apply failure without confirmation", got)
-	}
-	if got, want := cmp.Or(m.runtimeStatus.SystemProfile, "default"), "default"; got != want {
-		t.Errorf("display profile = %q, want %q", got, want)
-	}
-	checkSystemPickerStatus(t, m, "default")
-	openTestSystemPicker(t, &m)
-	if got, want := m.picker.current, 0; got != want {
-		t.Errorf("current row = %d, want %d", got, want)
+	if err := cortex.LoadPrompts(os.Getenv("HOME")); err == nil {
+		t.Error("expected startup failure for a non-directory")
 	}
 }
 

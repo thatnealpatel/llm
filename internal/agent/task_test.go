@@ -131,8 +131,8 @@ type laneRunningAgent struct {
 
 func startLaneAgent(t *testing.T, params Params) *laneRunningAgent {
 	t.Helper()
-	if params.Inference == nil {
-		params.Inference = laneInference("system")
+	if params.Settings == nil {
+		params.Settings = &store.Runtime{Inference: *laneInference("system")}
 	}
 	if params.HTTPClient == nil {
 		params.HTTPClient = testClient(t, scriptHandler{complete: (&laneProvider{}).respond})
@@ -758,4 +758,104 @@ func TestOpenAlexMetadataRejectsIncompleteResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBashPromotion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Both commands cross the threshold.
+		// Only the last can release the turn.
+		calls := []llm.ToolCall{
+			{
+				ID:    "build",
+				Name:  tools.BashName,
+				Input: jsontext.Value(`{"command":"build"}`),
+			},
+			{
+				ID:    "check",
+				Name:  tools.BashName,
+				Input: jsontext.Value(`{"command":"check","timeout_seconds":90}`),
+			},
+		}
+		provider := &laneProvider{responses: []*llm.Response{{
+			Message:    llm.Message{Role: llm.RoleAssistant, ToolCalls: calls},
+			ToolCalls:  calls,
+			StopReason: llm.StopToolUse,
+		}}}
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, input jsontext.Value) tools.Result {
+			if strings.Contains(string(input), "build") {
+				<-time.After(61 * time.Second)
+				return tools.Result{Output: "built"}
+			}
+			fmt.Fprintln(tools.ProgressWriter(ctx, io.Discard), "checking")
+			<-ctx.Done()
+			return tools.Result{Error: context.Cause(ctx)}
+		})
+		var slug string
+		a := startLaneAgent(t, Params{
+			Tools:      []tools.Tool{worker, tools.TaskTool()},
+			HTTPClient: testClient(t, scriptHandler{complete: provider.respond}),
+			Sink: func(e Event) {
+				if e.Kind == EventTool && e.Tool.Phase == ToolPromoted {
+					slug = e.Tool.TaskSlug
+				}
+			},
+		}).agent
+		start := time.Now()
+		if _, err := a.Chat(t.Context(), "build and check"); err != nil {
+			t.Fatal(err)
+		}
+		if got := time.Since(start); got != 121*time.Second {
+			t.Fatalf("wait = %v, want 61s for build then 60s for check", got)
+		}
+		messages := provider.Requests()[1].Messages
+		i := slices.IndexFunc(messages, func(m llm.Message) bool { return m.ToolID == "check" })
+		if i < 1 || i+1 >= len(messages) || !strings.Contains(messages[i-1].Text, "built") || slug == "" || !strings.Contains(messages[i].Text, slug) {
+			t.Fatalf("want inline build result then check handle, got %+v", messages)
+		}
+		if notice := messages[i+1].Text; !strings.Contains(notice, `<yah type="harness">`) || !strings.Contains(notice, slug) {
+			t.Fatalf("missing trusted promotion notice for %q: %q", slug, notice)
+		}
+		if got := laneTask(t, a, tools.TaskRequest{Op: "tail", Target: slug}); got.Output != "checking\n" {
+			t.Errorf("tail = %+v, want pre-promotion output", got)
+		}
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if got := laneTakeBus(t, a); len(got) != 1 || got[0].SenderSlug != slug || !strings.Contains(got[0].Content, "timed out") {
+			t.Errorf("completion = %+v, want one timeout at original deadline", got)
+		}
+	})
+}
+
+func TestAttachedBashTurnTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		provider := &laneProvider{responses: []*llm.Response{nestedToolResponse(llm.ToolCall{
+			ID:    "build",
+			Name:  tools.BashName,
+			Input: jsontext.Value(`{"command":"build"}`),
+		})}}
+		cancelled := make(chan error, 1)
+		worker := newLaneTool(tools.BashName, func(ctx context.Context, _ jsontext.Value) tools.Result {
+			<-ctx.Done()
+			cancelled <- context.Cause(ctx)
+			return tools.Result{Error: context.Cause(ctx)}
+		})
+		a := startLaneAgent(t, Params{
+			Tools:       []tools.Tool{worker, tools.TaskTool()},
+			HTTPClient:  testClient(t, scriptHandler{complete: provider.respond}),
+			TurnTimeout: 59 * time.Second,
+		}).agent
+		if _, err := a.Chat(t.Context(), "build"); !errors.Is(err, errTurnTimeout) {
+			t.Errorf("Chat = %v, want turn timeout", err)
+		}
+		select {
+		case cause := <-cancelled:
+			if !errors.Is(cause, errTurnTimeout) {
+				t.Errorf("worker cancellation = %v, want turn timeout", cause)
+			}
+		default:
+			t.Error("turn returned before worker observed cancellation")
+		}
+	})
 }

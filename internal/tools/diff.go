@@ -21,28 +21,6 @@ type diffOp struct {
 	line diffLine
 }
 
-func unifiedDiffHunks(original, patched string) []diffHunk {
-	if original == patched {
-		return nil
-	}
-	return diffHunks(splitLines(original), splitLines(patched))
-}
-
-func unifiedDiffRegion(_ string, original, patched string, oldOffset, newOffset int) ([]diffHunk, string) {
-	hunks := unifiedDiffHunks(original, patched)
-	if len(hunks) == 0 {
-		return nil, ""
-	}
-	var out strings.Builder
-	for i := range hunks {
-		hunks[i].oldStart += oldOffset
-		hunks[i].newStart += newOffset
-		hunks[i].text = hunkText(hunks[i])
-		out.WriteString(hunks[i].text)
-	}
-	return hunks, out.String()
-}
-
 func splitLines(s string) []diffLine {
 	if s == "" {
 		return nil
@@ -59,8 +37,7 @@ func splitLines(s string) []diffLine {
 	return lines
 }
 
-func diffHunks(a, b []diffLine) []diffHunk {
-	const context = 3
+func diffOps(a, b []diffLine) []diffOp {
 	n, m := len(a), len(b)
 	lcs := make([][]int, n+1)
 	for i := range lcs {
@@ -100,6 +77,11 @@ func diffHunks(a, b []diffLine) []diffHunk {
 		ops = append(ops, diffOp{'+', b[j]})
 	}
 
+	return ops
+}
+
+func diffHunks(ops []diffOp, oldLine, newLine int) []diffHunk {
+	const context = 3
 	near := make([]bool, len(ops))
 	for k, op := range ops {
 		if op.kind == ' ' {
@@ -111,9 +93,9 @@ func diffHunks(a, b []diffLine) []diffHunk {
 	}
 
 	var (
-		hunks                                          []diffHunk
-		group                                          []diffOp
-		oldLine, newLine, oldStart, newStart, trailing int
+		hunks                        []diffHunk
+		group                        []diffOp
+		oldStart, newStart, trailing int
 	)
 	inHunk := false
 	flush := func() {
@@ -171,11 +153,6 @@ func diffHunks(a, b []diffLine) []diffHunk {
 	}
 	flush()
 	return hunks
-}
-
-func hunkText(hunk diffHunk) string {
-	_, body, _ := strings.Cut(hunk.text, "\n")
-	return hunkHeader(hunk.oldStart, hunk.oldCount, hunk.newStart, hunk.newCount) + body
 }
 
 func hunkTextWithOps(hunk diffHunk, ops []diffOp) string {

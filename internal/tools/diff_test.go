@@ -5,6 +5,10 @@ import (
 	"testing"
 )
 
+func unifiedDiffHunks(original, patched string) []diffHunk {
+	return diffHunks(diffOps(splitLines(original), splitLines(patched)), 0, 0)
+}
+
 func hunksText(hunks []diffHunk) string {
 	var b strings.Builder
 	for _, h := range hunks {
@@ -141,15 +145,9 @@ func TestUnifiedDiffHunksPreservesTerminalNewline(t *testing.T) {
 	}
 }
 
-func TestUnifiedDiffRegionCoordinates(t *testing.T) {
-	hunks, got := unifiedDiffRegion("f.txt", "x", "x\n", 7, 11)
-	if got == "" {
-		t.Fatalf("regional diff = empty, want terminal newline change")
-	}
-	if got, want := len(hunks), 1; got != want {
-		t.Errorf("hunks = %d, want %d", got, want)
-	}
-	if got, want := hunkHeader(hunks[0].oldStart, hunks[0].oldCount, hunks[0].newStart, hunks[0].newCount), "@@ -8,1 +12,1 @@\n"; got != want {
-		t.Errorf("header = %q, want %q", got, want)
+func TestDiffHunksOffsets(t *testing.T) {
+	hunks := diffHunks(diffOps(splitLines("x"), splitLines("x\n")), 7, 11)
+	if got, want := hunksText(hunks), "@@ -8,1 +12,1 @@\n"; !strings.HasPrefix(got, want) {
+		t.Errorf("diff = %q, want header %q", got, want)
 	}
 }

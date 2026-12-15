@@ -151,11 +151,6 @@ func (p *lifecycleContextPersister) AppendDiagnostic(name string, data jsontext.
 	return p.recordingPersister.AppendDiagnostic(name, data)
 }
 
-func (p *lifecycleContextPersister) AppendCompactionSetting(setting int) error {
-	p.snapshot.CompactionOverride = new(setting)
-	return nil
-}
-
 type lifecycleProvider struct {
 	started   chan struct{}
 	release   chan struct{}
@@ -226,7 +221,7 @@ func lifecycleOwnerParams(t *testing.T, ordinary, curator http.Handler, persiste
 	curatorSettings := testInference(&curatorModel, "curate")
 	curatorSettings.Effort = llm.EffortMedium
 	params := testParams
-	params.Inference = testInference(&model, "ordinary")
+	params.Settings = &store.Runtime{Inference: *testInference(&model, "ordinary")}
 	params.Curator = curatorSettings
 	params.HTTPClient = testClient(t, ordinary)
 	setRoleClient(t, &params, curator, "curator")
@@ -276,12 +271,10 @@ func TestFailedModelPreflightRemainsRequired(t *testing.T) {
 
 	model := *testModel
 	model.ModelID = "ordinary"
-	prompt := "ordinary"
 	mutation := &journalMutation{
-		model:        &model,
-		provider:     a.provider,
-		systemPrompt: &prompt,
-		response:     make(chan journalCommit, 1),
+		runtime:  &store.Runtime{Inference: *testInference(&model, "ordinary")},
+		provider: a.provider,
+		response: make(chan journalCommit, 1),
 	}
 	if err := a.Ask(t.Context(), mutation); err != nil {
 		t.Fatalf("arm model preflight: %v", err)
@@ -358,7 +351,7 @@ func TestBelowThresholdCompactionIsInvisible(t *testing.T) {
 	var events []ContextEvent
 	params := lifecycleOwnerParams(t, scriptHandler{complete: (&lifecycleProvider{response: lifecycleTurnResponse()}).respond}, scriptHandler{complete: curator.respond}, persister)
 	params.ID = "producer"
-	params.Inference.Model.ModelID = llm.ORDeepSeekV41Flash.ModelID
+	params.Settings.Inference.Model.ModelID = llm.ORDeepSeekV41Flash.ModelID
 	params.Models = testModels(t)
 	params.Sink = func(event Event) {
 		if event.Kind == EventContext {
@@ -701,7 +694,6 @@ func TestChildCompactionIgnoresHistoricalSettings(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		persister := newLifecycleContextPersister()
-		persister.snapshot.CompactionOverride = new(100_000)
 		curator := &lifecycleProvider{response: lifecycleCompactionResponse()}
 		params := testParams
 		params.ID = "child"
@@ -710,9 +702,9 @@ func TestChildCompactionIgnoresHistoricalSettings(t *testing.T) {
 		params.Persister = persister
 		params.Curator = testInference(testModel, "curate")
 		params.HTTPClient = testClient(t, scriptHandler{complete: curator.respond})
-		params.Inference = testInference(testModel, "child")
-		params.Inference.Model.ModelID = llm.ORDeepSeekV41Flash.ModelID
-		params.Inference.Model.Compaction = 65_000
+		params.Settings = &store.Runtime{Inference: *testInference(testModel, "child")}
+		params.Settings.Inference.Model.ModelID = llm.ORDeepSeekV41Flash.ModelID
+		params.Settings.Inference.Model.Compaction = 65_000
 		a, err := New(t.Context(), &params)
 		if err != nil {
 			t.Fatalf("New: %v", err)
@@ -782,9 +774,7 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 			t.Fatalf("NewStore: %v", err)
 		}
 		inference := laneInference("baseline prompt")
-		baseline := store.RuntimeBaseline{
-			Inference: *inference,
-		}
+		baseline := store.Runtime{Inference: *inference}
 		journal, err := journals.CreateMain(testSessionID, baseline)
 		if err != nil {
 			t.Fatalf("CreateMain: %v", err)
@@ -792,7 +782,7 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 		models := laneModels(t)
 		a := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: inference,
+			Settings:  &store.Runtime{Inference: *inference},
 			Models:    models,
 			Persister: journal,
 		}).agent
@@ -809,18 +799,14 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenMain: %v", err)
 			}
-			snapshot, err := reopened.SnapshotContext()
-			if err != nil {
-				t.Fatalf("SnapshotContext: %v", err)
-			}
-			if got := snapshot.CompactionOverride; (got == nil) != (override == nil) {
-				t.Errorf("%s journal has override = %t, want %t", stage, got != nil, override != nil)
-			} else if got != nil && *got != *override {
-				t.Errorf("%s journal override = %d, want %d tokens", stage, *got, *override)
-			}
 			replay, err := reopened.Replay()
 			if err != nil {
 				t.Fatalf("Replay: %v", err)
+			}
+			if got := replay.Runtime.CompactionOverride; (got == nil) != (override == nil) {
+				t.Errorf("%s journal has override = %t, want %t", stage, got != nil, override != nil)
+			} else if got != nil && *got != *override {
+				t.Errorf("%s journal override = %d, want %d tokens", stage, *got, *override)
 			}
 			resumed, _, err := Resume(ResumeParams{Replay: replay, Models: models})
 			if err != nil {
@@ -828,7 +814,7 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 			}
 			resumedAgent, err := New(t.Context(), &Params{
 				SessionID: testSessionID,
-				Inference: &resumed.Inference,
+				Settings:  resumed,
 				Models:    models,
 				Catalog:   stubCatalog(),
 				Persister: reopened,
@@ -837,10 +823,10 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 				t.Fatalf("New resumed: %v", err)
 			}
 			status := resumedAgent.InitialRuntimeStatus()
-			if got, want := status.Model.ModelID, inference.Model.ModelID; got != want {
-				t.Errorf("%s resumed model = %q, want baseline %q", stage, got, want)
+			if got, want := status.Model.ModelID, liveModel; got != want {
+				t.Errorf("%s resumed model = %q, want active %q", stage, got, want)
 			}
-			if got, want := status.Model.ContextWindow, 128_000; got != want {
+			if got, want := status.Model.ContextWindow, live.Model.ContextWindow; got != want {
 				t.Errorf("%s resumed window = %d, want %d tokens", stage, got, want)
 			}
 			assertCompactionThreshold(t, stage+" resumed", status.CompactionSetting, resumedThreshold)
@@ -870,7 +856,7 @@ func TestMainCompactionUsesActiveModelAcrossSwapAndResume(t *testing.T) {
 		if err := <-response; err != nil {
 			t.Fatalf("model swap: %v", err)
 		}
-		assertState("AfterSwap", largeModel.ModelID, largeDefault, smallDefault, nil)
+		assertState("AfterSwap", largeModel.ModelID, largeDefault, largeDefault, nil)
 		set(-1)
 		assertState("Negative", largeModel.ModelID, -1, -1, new(-1))
 		set(0)
@@ -917,7 +903,7 @@ func TestBackgroundCompactionPreservesMainSettingChanges(t *testing.T) {
 				}
 				a := startLaneAgent(t, Params{
 					SessionID:      testSessionID,
-					Inference:      testInference(testModel, "system"),
+					Settings:       &store.Runtime{Inference: *testInference(testModel, "system")},
 					Curator:        laneInference("curator"),
 					Persister:      journal,
 					StandingPolicy: "",
@@ -957,11 +943,11 @@ func TestBackgroundCompactionPreservesMainSettingChanges(t *testing.T) {
 				if got := runtimeStatusForTest(t, a).CompactionSetting; got == nil || *got != tt.want {
 					t.Errorf("setting after compaction = %v, want token count %d", got, tt.want)
 				}
-				snapshot, err := journal.SnapshotContext()
+				replay, err := journal.Replay()
 				if err != nil {
-					t.Fatalf("SnapshotContext: %v", err)
+					t.Fatalf("Replay: %v", err)
 				}
-				if got := snapshot.CompactionOverride; tt.model != nil {
+				if got := replay.Runtime.CompactionOverride; tt.model != nil {
 					if got != nil {
 						t.Errorf("journal has override after swap = true, want false")
 					}
@@ -985,9 +971,23 @@ func TestOpportunisticCompactionUsesMeasuredInput(t *testing.T) {
 		want           ContextOutcome
 		calls          int
 	}{
-		{name: "DifferentConfig", defaultSetting: 20_000, input: 22_000, config: 1, want: ContextOutcomeBelow},
-		{name: "MissingUsage", defaultSetting: 20_000, want: ContextOutcomeBelow},
-		{name: "Unset", input: 22_000, want: ContextOutcomeBelow},
+		{
+			name:           "DifferentConfig",
+			defaultSetting: 20_000,
+			input:          22_000,
+			config:         1,
+			want:           ContextOutcomeBelow,
+		},
+		{
+			name:           "MissingUsage",
+			defaultSetting: 20_000,
+			want:           ContextOutcomeBelow,
+		},
+		{
+			name:  "Unset",
+			input: 22_000,
+			want:  ContextOutcomeBelow,
+		},
 		{
 			name:  "ForcedWithoutDefault",
 			force: true,
@@ -1029,8 +1029,8 @@ func TestOpportunisticCompactionUsesMeasuredInput(t *testing.T) {
 			persister.snapshot.Projection.Suffix[0].Message = llm.UserMessage(strings.Repeat(" x", 22_000))
 			curator := &lifecycleProvider{response: lifecycleCompactionResponse()}
 			params := lifecycleOwnerParams(t, scriptHandler{complete: (&lifecycleProvider{response: lifecycleTurnResponse()}).respond}, scriptHandler{complete: curator.respond}, persister)
-			params.Inference.Model.Compaction = test.defaultSetting
-			persister.snapshot.CompactionOverride = test.override
+			params.Settings.Inference.Model.Compaction = test.defaultSetting
+			params.Settings.CompactionOverride = test.override
 			// The curator prompt alone exceeds the larger threshold. It
 			// is not an ordinary input.
 			params.Curator.SystemPrompt += strings.Repeat(" x", 32_000)
@@ -1041,9 +1041,13 @@ func TestOpportunisticCompactionUsesMeasuredInput(t *testing.T) {
 			}
 			request := &compactionOwnerRequest{
 				request: compactRequest{
-					Kind:        kind,
-					Force:       test.force,
-					measurement: compactionMeasurement{input: test.input, config: test.config, endSeq: persister.snapshot.Projection.EndSeq},
+					Kind:  kind,
+					Force: test.force,
+					measurement: compactionMeasurement{
+						input:  test.input,
+						config: test.config,
+						endSeq: persister.snapshot.Projection.EndSeq,
+					},
 				},
 				response: make(chan compactionResult, 1),
 			}

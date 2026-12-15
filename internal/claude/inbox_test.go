@@ -15,7 +15,7 @@ import (
 func runHook(t *testing.T, event string) map[string]any {
 	t.Helper()
 	var stdout strings.Builder
-	if err := Hook(strings.NewReader(`{"hook_event_name":"`+event+`","session_id":"s"}`), &stdout); err != nil {
+	if err := Hook(strings.NewReader(`{"hook_event_name":"`+event+`","session_id":"s"}`), &stdout, nil); err != nil {
 		t.Fatalf("%s hook: %v", event, err)
 	}
 	if stdout.Len() == 0 {
@@ -76,7 +76,10 @@ func TestInbox(t *testing.T) {
 	if output := runHook(t, "Stop"); output != nil {
 		t.Errorf("closed Stop output = %v, want none", output)
 	}
-	if err := Hook(strings.NewReader(`{"hook_event_name":"PreToolUse"}`), &strings.Builder{}); err == nil {
+	if err := Hook(strings.NewReader(`{"hook_event_name":"SessionEnd"}`), &strings.Builder{}, nil); err == nil {
+		t.Error("SessionEnd succeeded without a handler")
+	}
+	if err := Hook(strings.NewReader(`{"hook_event_name":"PreToolUse"}`), &strings.Builder{}, nil); err == nil {
 		t.Error("PreToolUse hook succeeded, want unsupported event")
 	}
 }
@@ -94,7 +97,7 @@ func TestReviewCommandInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, inbox := range []string{"", "/tmp/review's.inbox"} {
-		cmd, metadata := workerCommand(t.Context(), Input{Inbox: inbox}, func(_ context.Context, name string, args ...string) *exec.Cmd {
+		cmd, metadata := workerCommand(t.Context(), Input{Inbox: inbox}, "", func(_ context.Context, name string, args ...string) *exec.Cmd {
 			return &exec.Cmd{Path: name, Args: append([]string{name}, args...)}
 		})
 		var settings struct {

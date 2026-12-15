@@ -101,7 +101,7 @@ func TestFormatterSummary(t *testing.T) {
 			name:      "Edit",
 			formatter: editFormatter{},
 			input:     jsontext.Value(`{"path":"/tmp/x"}`),
-			output:    "--- a/x\n+++ b/x\n@@ -1,3 +1,4 @@\n-old one\n-old two\n-old three\n+new one\n+new two\n+new three\n+added\n",
+			output:    "applied 1 edits · +1 -0 ~3",
 			want:      "/tmp/x · +1 -0 ~3",
 		},
 	}

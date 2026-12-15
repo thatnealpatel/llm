@@ -49,11 +49,20 @@ func (k *koa) clView(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if detail.CurrentRevision == "" || detail.Revisions[detail.CurrentRevision].Number <= 0 {
+		return errors.New("change detail has no current patch set")
+	}
+	// Pin mergeability to the displayed revision even if a new patch set
+	// arrives.
+	mergeable, err := k.revisionMergeable(ctx, args[0], detail.CurrentRevision)
+	if err != nil {
+		return err
+	}
 	comments, err := k.changeComments(ctx, args[0])
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(k.env.Stdout, renderChange(detail, comments))
+	_, err = io.WriteString(k.env.Stdout, renderChange(detail, mergeable, comments))
 	return err
 }
 
@@ -95,10 +104,15 @@ func formatLoc(path string, c commentInfo) string {
 	return path
 }
 
-func renderChange(d *changeDetail, comments map[string][]commentInfo) string {
+func renderChange(d *changeDetail, mergeable *bool, comments map[string][]commentInfo) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "change %d %s %s %q\n", d.Number, d.ID, d.Status, d.Subject)
 	fmt.Fprintf(&b, "revision %s ps%d\n", d.CurrentRevision, d.Revisions[d.CurrentRevision].Number)
+	if mergeable == nil {
+		b.WriteString("mergeable unavailable\n")
+	} else {
+		fmt.Fprintf(&b, "mergeable %t\n", *mergeable)
+	}
 	if d.UnresolvedCommentCount != nil {
 		fmt.Fprintf(&b, "unresolved-threads %d\n", *d.UnresolvedCommentCount)
 	}

@@ -466,7 +466,7 @@ func errorCode(err error) string {
 		code, _ := decodeHTTPError(se.status, se.body)
 		return code
 	}
-	var stream *streamError
+	var stream *StreamError
 	if errors.As(err, &stream) {
 		return stream.Code
 	}

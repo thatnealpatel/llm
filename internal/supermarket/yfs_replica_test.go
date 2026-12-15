@@ -482,20 +482,17 @@ func TestYFSReplicaAcknowledgedOrder(t *testing.T) {
 }
 
 func TestYFSReplicasSharedConfigRoundtrip(t *testing.T) {
-	const (
-		global  = ".config/yah/system.md"
-		profile = ".config/yah/sys/code review.md"
-	)
+	const global = ".config/yah/system.md"
 	shared := map[string]os.FileMode{
 		global:                          0o644,
-		profile:                         0o644,
-		".config/yah/sys/system.md":     0o644,
 		".claude/CLAUDE.md":             0o644,
 		".claude/settings.json":         0o644,
 		".claude/statusline-command.sh": 0o755,
 	}
 	private := []string{
 		".config/yah/settings.json",
+		".config/yah/sys/code review.md",
+		".config/yah/sys/system.md",
 		".config/yah/sys/profile.json",
 		".config/yah/sys/nested/profile.md",
 		".claude/.credentials.json",
@@ -515,7 +512,7 @@ func TestYFSReplicasSharedConfigRoundtrip(t *testing.T) {
 	for _, name := range private {
 		replicaWrite(t, homeA, name, "private", 0o600)
 		if a.policy.Load().allows(name, true) || a.policy.Load().allows(name, false) {
-			t.Fatalf("private path admitted: %s", name)
+			t.Errorf("private path admitted: %s", name)
 		}
 	}
 	syncReplica(t, ra)
@@ -524,20 +521,13 @@ func TestYFSReplicasSharedConfigRoundtrip(t *testing.T) {
 		replicaWant(t, homeB, name, name, mode)
 	}
 	for _, name := range private {
+		replicaWant(t, homeA, name, "private", 0o600)
 		replicaAbsent(t, homeB, name)
 	}
 	replicaWrite(t, homeB, global, "edited policy", 0o644)
-	replicaWrite(t, homeB, profile, "edited profile", 0o644)
 	syncReplica(t, rb)
 	syncReplica(t, ra)
 	replicaWant(t, homeA, global, "edited policy", 0o644)
-	replicaWant(t, homeA, profile, "edited profile", 0o644)
-	if err := os.Remove(filepath.Join(homeB, profile)); err != nil {
-		t.Fatal(err)
-	}
-	syncReplica(t, rb)
-	syncReplica(t, ra)
-	replicaAbsent(t, homeA, profile)
 }
 
 func TestYFSReplicaGlobalPolicyOnEnroll(t *testing.T) {
@@ -772,7 +762,6 @@ func TestYFSReplicaSymlinkDeletes(t *testing.T) {
 		{"Directory", "a/tree", []string{"a/tree/note", "a/tree/nested/child"}},
 		{"Root", "a", []string{"a/note", "a/nested/child"}},
 		{"GlobalPolicy", ".config/yah/system.md", []string{".config/yah/system.md"}},
-		{"ProfileDir", ".config/yah/sys", []string{".config/yah/sys/one.md", ".config/yah/sys/two.md"}},
 		{"PolicyKey", ".config/yah/project-key", []string{".config/yah/project-key/system.md"}},
 		{"PolicyLeaf", ".config/yah/project-key/system.md", []string{".config/yah/project-key/system.md"}},
 	} {

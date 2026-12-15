@@ -173,7 +173,12 @@ func TestAgentActivityPreview(t *testing.T) {
 	view := liveView{Live: tui.Live{Rows: []tui.Row{
 		{Label: "main"},
 		{Key: "child-id", Label: "worker"},
-		{Key: "task:123", Task: true, Label: "worker", Preview: "running\n<script>"},
+		{
+			Key:     "task:123",
+			Task:    true,
+			Label:   "worker",
+			Preview: "running\n<script>",
+		},
 	}}}
 	body, err := templates.Render("agents", view)
 	if err != nil {
@@ -209,7 +214,7 @@ func (s *liveSubmitter) Live() tui.Live { return *s.live.Load() }
 func TestSocketCommandStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &liveSubmitter{}
-		s.live.Store(&tui.Live{BugPending: true})
+		s.live.Store(&tui.Live{PrivatePending: "bug"})
 		srv := httptest.NewTestServer(t, NewHandler(s, testJournal(t), nil))
 		ws := dialSocket(t, srv, "", "http://example.com")
 		defer ws.Close()
@@ -242,10 +247,12 @@ func TestSocketCommandStatus(t *testing.T) {
 			}
 		}
 		check("Filing bug report")
-		s.live.Store(&tui.Live{BugPending: true, BTWPending: true})
-		check("Filing bug report and answering /btw")
-		s.live.Store(&tui.Live{BTWPending: true})
+		s.live.Store(&tui.Live{PrivatePending: "btw"})
 		check("Answering /btw")
+		s.live.Store(&tui.Live{PrivatePending: "doctor"})
+		check("Answering /doctor")
+		s.live.Store(&tui.Live{PrivatePending: "glean"})
+		check("Answering /glean")
 		s.live.Store(&tui.Live{})
 		check("")
 	})
@@ -753,11 +760,11 @@ func TestCancellationReplayOrderingAndCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{journal: journal}
-	if _, cursor, err := h.recordsAfter(2); err != nil || cursor != 3 {
-		t.Errorf("records after user: cursor = %d, err = %v, want 3, nil", cursor, err)
+	if records, reset, err := h.recordsAfter(2); err != nil || reset || len(records) != 1 || records[0].Cursor != 3 {
+		t.Errorf("records after user = %+v, reset = %t, err = %v, want cancellation at cursor 3 without reset", records, reset, err)
 	}
 	appendMessage(t, journal, llm.UserMessage("next request"), "")
-	records, latest, err := h.recordsAfter(0)
+	records, _, err := h.recordsAfter(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,12 +777,12 @@ func TestCancellationReplayOrderingAndCursor(t *testing.T) {
 	if got := records[1]; !got.System || got.Cursor != 3 || got.Interruption == nil {
 		t.Errorf("cancellation record = %+v, want system evidence at cursor 3", got)
 	}
-	if latest != 4 {
-		t.Errorf("latest = %d, want 4", latest)
-	}
-	records, _, err = h.recordsAfter(3)
+	records, reset, err := h.recordsAfter(3)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if reset {
+		t.Errorf("cancellation cursor reset = true, want false")
 	}
 	if len(records) != 1 || records[0].Seq != 4 {
 		t.Errorf("records after cancellation = %+v, want only next request", records)
@@ -785,6 +792,25 @@ func TestCancellationReplayOrderingAndCursor(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("rendered transcript = %q, want %q", body, want)
 		}
+	}
+}
+
+func TestRecordsAfterRewindResetsAbandonedCursor(t *testing.T) {
+	t.Parallel()
+	journal := testJournal(t)
+	appendMessage(t, journal, llm.UserMessage("kept"), "")
+	appendMessage(t, journal, llm.Message{Role: llm.RoleAssistant, Text: "discarded"}, "")
+	if err := journal.Rewind(2); err != nil {
+		t.Fatalf("Rewind: %v", err)
+	}
+	appendMessage(t, journal, llm.UserMessage("next"), "")
+	h := &handler{journal: journal}
+	records, reset, err := h.recordsAfter(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reset || len(records) != 3 || records[0].Text != "kept" || records[1].Seq != 4 || records[2].Text != "next" {
+		t.Errorf("records after abandoned cursor = %+v, reset = %t; want reset with kept, rewind, next", records, reset)
 	}
 }
 
@@ -867,11 +893,9 @@ func testJournal(t *testing.T) *store.Journal {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := st.CreateMain(testUUID, store.RuntimeBaseline{
-		Inference: store.InferenceSettings{
-			Model: model, Sampling: store.Sampling{Temperature: &temperature}, SystemPrompt: "system",
-		},
-	})
+	journal, err := st.CreateMain(testUUID, store.Runtime{Inference: store.InferenceSettings{
+		Model: model, Sampling: store.Sampling{Temperature: &temperature}, SystemPrompt: "system",
+	}})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}

@@ -43,7 +43,7 @@ var (
 		ChatTimeout:     llm.Duration(5 * time.Minute),
 	}
 
-	testParams = Params{SessionID: testSessionID, Inference: testInference(testModel, "sys")}
+	testParams = Params{SessionID: testSessionID, Settings: &store.Runtime{Inference: *testInference(testModel, "sys")}}
 )
 
 func stubCatalog() *llm.Catalog {
@@ -787,9 +787,7 @@ func newFinalOrderingJournal(t *testing.T) (*store.Journal, []store.Record) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := st.CreateMain(testSessionID, store.RuntimeBaseline{
-		Inference: *testInference(testModel, "system"),
-	})
+	journal, err := st.CreateMain(testSessionID, store.Runtime{Inference: *testInference(testModel, "system")})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -1459,7 +1457,7 @@ func TestCodexTurnToolRestrictions(t *testing.T) {
 				model := *testModel
 				model.Backend = llm.Codex
 				params := testParams
-				params.Inference = testInference(&model, "sys")
+				params.Settings = &store.Runtime{Inference: *testInference(&model, "sys")}
 				params.HTTPClient = testClient(t, scriptHandler{complete: provider.respond})
 				params.Tools = []tools.Tool{&testTool{Name: tools.ReadName}, &testTool{Name: tools.TaskName}}
 				a := mustNew(t, &params)

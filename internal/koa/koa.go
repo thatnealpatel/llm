@@ -48,12 +48,12 @@ type Env struct {
 	Gerrit     string
 }
 
-// SessionTag returns the selected agent
-// session marker, or empty when its ID
-// is absent.
+// SessionTag returns the agent session
+// marker, preferring Yah over standalone
+// Claude, or empty when its ID is absent.
 func SessionTag() (string, error) {
 	name, prefix := "YAH_SESSION", "Yah-Session: "
-	if os.Getenv("CLAUDECODE") == "1" {
+	if os.Getenv(name) == "" && os.Getenv("CLAUDECODE") == "1" {
 		name, prefix = "CLAUDE_CODE_SESSION_ID", "Claude-Session: "
 	}
 	session := os.Getenv(name)
@@ -151,7 +151,7 @@ func run(ctx context.Context, env *Env, name string, rest []string) error {
 		return k.issueReopen(ctx, rest)
 	case "label list":
 		return k.labelList(ctx, rest)
-	case "gomote create", "gomote builders":
+	case "gomote create", "gomote list":
 		return k.gomote(ctx, verb, rest)
 	case "search cls":
 		return k.searchCLs(ctx, rest)

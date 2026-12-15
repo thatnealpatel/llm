@@ -54,6 +54,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	security.SetSession("tui-test")
+
+	// Initialize process-wide signal
+	// machinery outside any synctest bubble.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGCONT)
+	signal.Stop(signals)
+
 	code := m.Run()
 	if err := os.RemoveAll(home); err != nil && code == 0 {
 		fmt.Fprintf(os.Stderr, "remove test home: %v\n", err)
@@ -77,7 +84,7 @@ func stubCatalog() *llm.Catalog {
 	return llm.NewFrozenCatalog(caps)
 }
 
-func testInference(model *llm.Model) *store.InferenceSettings {
+func testRuntime(model *llm.Model) *store.Runtime {
 	configured := llm.Model{
 		URI:             "http://127.0.0.1:1",
 		Backend:         llm.OpenCode,
@@ -101,7 +108,7 @@ func testInference(model *llm.Model) *store.InferenceSettings {
 			configured.ContextWindow = 8192
 		}
 	}
-	return &store.InferenceSettings{Model: configured, SystemPrompt: "test system prompt"}
+	return &store.Runtime{Inference: store.InferenceSettings{Model: configured, SystemPrompt: "test system prompt"}}
 }
 
 func newTestModelRegistry(t *testing.T) *llm.Registry {
@@ -124,8 +131,8 @@ func lookupBoundTestModel(t *testing.T, id string) *llm.Model {
 
 func newTestAgent(t *testing.T, params *agent.Params) *agent.Agent {
 	t.Helper()
-	if params.Inference == nil {
-		params.Inference = testInference(nil)
+	if params.Settings == nil {
+		params.Settings = testRuntime(nil)
 	}
 	if params.Catalog == nil {
 		params.Catalog = stubCatalog()
@@ -193,8 +200,8 @@ func newInferenceAgent(t *testing.T, handler http.Handler, params *agent.Params)
 	server := httptest.NewTestServer(t, handler)
 	t.Cleanup(server.CloseClientConnections)
 	client := server.Client()
-	params.Inference = testInference(nil)
-	params.Inference.Model.URI = "http://inference.test"
+	params.Settings = testRuntime(nil)
+	params.Settings.Inference.Model.URI = "http://inference.test"
 	params.HTTPClient = client
 	return newTestAgent(t, params)
 }
@@ -770,12 +777,6 @@ func newTestSessionLifecycle(t *testing.T) *sessionState {
 }
 
 func TestSessionOperationAdmissionAndShutdown(t *testing.T) {
-	// Initialize process-wide signal
-	// machinery outside the synctest bubble.
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGCONT)
-	signal.Stop(signals)
-
 	synctest.Test(t, func(t *testing.T) {
 		handoff := make(chan InteractiveExit, 1)
 		s := newSession(nil, "session", "", Params{
@@ -853,7 +854,7 @@ func TestSessionOperationAdmissionAndShutdown(t *testing.T) {
 	})
 }
 
-type cancelBlockingTransport struct { //yah:exempt testtransport: independently witnesses request cancellation and gates transport completion during session shutdown
+type cancelBlockingTransport struct {
 	started     chan struct{}
 	canceled    chan struct{}
 	release     chan struct{}
@@ -2336,10 +2337,7 @@ func (p *blockingCommitPersister) CommitMessage(m store.MessageInput) (*store.Co
 func (p *blockingCommitPersister) CommitAssistantToolUnit(store.MessageInput, ...store.MessageInput) (*store.ContextSnapshot, error) {
 	return nil, nil
 }
-func (p *blockingCommitPersister) AppendModelResolved(llm.Model, string) error { return nil }
-func (p *blockingCommitPersister) AppendEffort(llm.Effort) error               { return nil }
-func (p *blockingCommitPersister) AppendThinkingBudget(int) error              { return nil }
-func (p *blockingCommitPersister) CommitSystemPrompt(string, string, string) (*store.ContextSnapshot, error) {
+func (p *blockingCommitPersister) CommitRuntime(*store.Runtime, string) (*store.ContextSnapshot, error) {
 	return nil, nil
 }
 func (p *blockingCommitPersister) AppendDiagnostic(string, jsontext.Value) error {
@@ -2594,7 +2592,7 @@ func TestMatchCommands(t *testing.T) {
 		want  string
 	}{
 		// Slash commands.
-		{"/", "/rewind  /fork  /model  /system  /faster  /autocompact  /effort  /budget  /variant  /usage  /feedback  /bug  /btw  /exit"},
+		{"/", "/rewind  /fork  /model  /system  /faster  /autocompact  /effort  /budget  /variant  /usage  /feedback  /bug  /glean  /btw  /doctor  /exit"},
 		{"/re", "/rewind"},
 		{"/rewind", "/rewind"},
 		{"/model", "/model"},
@@ -3875,7 +3873,7 @@ func TestStatusBarLayout(t *testing.T) {
 		{name: "Default", profile: "default"},
 		{
 			name:    "Custom",
-			profile: "review.md",
+			profile: "review",
 			suffix:  " (review)",
 		},
 	} {
@@ -4012,6 +4010,59 @@ func TestLiveSpacingMatchesReplay(t *testing.T) {
 	}
 	if strings.Contains(ansi.Strip(strings.Join((*m.scrollback)[:2], "")), "\n\n") {
 		t.Errorf("tool rows = %q, want tightly stacked rows", (*m.scrollback)[:2])
+	}
+}
+
+func TestForegroundBashPromotion(t *testing.T) {
+	m := newTestModel(t)
+	ev := agent.ToolEvent{
+		Phase:     agent.ToolStart,
+		CallID:    "call",
+		Name:      tools.BashName,
+		Detail:    "generate report",
+		StartedAt: time.Unix(100, 0),
+		Timeout:   time.Minute,
+	}
+	m, _ = updateModel(m, ev)
+	if m.liveTool == nil {
+		t.Fatal("foreground tool after start = nil, want live header")
+	}
+	main := m.registry.byID[mainAgentID]
+	ev.Phase, ev.TaskSlug = agent.ToolPromoted, "report"
+	m, _ = updateModel(m, ev)
+	if m.liveTool != nil || len(main.activity) != 0 {
+		t.Error("foreground activity still visible after promotion")
+	}
+	task := m.registry.byID["task:call"]
+	if task == nil || task.label != ev.TaskSlug || !task.startedAt.Equal(ev.StartedAt) || task.timeout != ev.Timeout {
+		t.Fatalf("promoted task = %+v, want original timing and task slug", task)
+	}
+
+	ev.Phase, ev.Output = agent.ToolProgress, "report ready\n"
+	m, _ = updateModel(m, ev)
+	rows := m.live().Rows
+	if len(rows) != 2 {
+		t.Fatal("want main and task rows after progress")
+	}
+	if got, want := rows[1].Preview, "→ bash generate report\nreport ready"; got != want {
+		t.Errorf("task preview after progress = %q, want %q", got, want)
+	}
+
+	m, _ = updateModel(m, agent.ToolEvent{
+		Phase:  agent.ToolStart,
+		CallID: "next",
+		Name:   tools.ReadName,
+	})
+	ev.Phase, ev.Terminal.Outcome = agent.ToolDone, agent.OutcomeOK
+	m, _ = updateModel(m, ev)
+	if got, want := len(m.live().Rows), 1; got != want {
+		t.Errorf("live rows after task completion = %d, want %d", got, want)
+	}
+	if got, want := m.liveTool != nil, true; got != want {
+		t.Errorf("unrelated foreground header kept after task completion = %t, want %t", got, want)
+	}
+	if got, want := len(*m.scrollback), 0; got != want {
+		t.Errorf("scrollback blocks after task completion = %d, want %d", got, want)
 	}
 }
 

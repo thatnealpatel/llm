@@ -37,8 +37,8 @@ Replies inherit the parent comment's location. Use -resolved to mark a thread re
 	{"label", "<verb> [args]", "Inspect GitHub labels via tag:yah-proxy."},
 	{"label list", "<owner/repo>", "List repository labels."},
 	{"gomote", "<verb> [args]", "Work with upstream Go builders via tag:yah-proxy."},
-	{"gomote builders", "", "List upstream builders."},
-	{"gomote create", "BUILDER", "Create a gomote instance for the named builder."},
+	{"gomote list", "", "List available Go builders."},
+	{"gomote create", "BUILDER", "Create a builder and print its tailscaled:// URL."},
 	{"search", "<verb> [args]", "Search Gerrit changes or GitHub issues."},
 	{"search cls", "[-n <limit>] <query>", "Run a raw Gerrit query. The default limit is 25."},
 	{"search issues", "<query>", "Run a raw GitHub issue search query."},
@@ -55,7 +55,22 @@ Replies inherit the parent comment's location. Use -resolved to mark a thread re
 	{"wiki search", "<query>", "Search Wikipedia."},
 }
 
-const gerritHelp = `
+const (
+	gomoteHelp = `
+Use a mote client that supports tailscaled:// to connect using this
+machine's Tailscale identity. No mote login is needed.
+
+From a package directory, run its tests on Linux ARM64:
+  koa gomote list
+  GOOS=linux GOARCH=arm64 go test -c -o ./pkg.test .
+  runner=$(koa gomote create gotip-linux-arm64)
+  mote "@$runner" ./pkg.test -test.v
+
+Reuse "$runner" while the builder is active. To include test fixtures:
+  mote -u ./testdata "@$runner" ./pkg.test -test.v
+`
+
+	gerritHelp = `
 <change> is a Change-Id, change number, or project~branch~Change-Id.
 KOA_GERRIT unset or supermarket uses tag:yah-supermarket.
 KOA_GERRIT=go reads all projects on https://go-review.googlesource.com
@@ -65,6 +80,7 @@ All agents share one supermarket Gerrit identity: owner:self matches every agent
 CLs. Use yah fs propose to upload changes and comment:<session-id> to find
 changes stamped with a session marker.
 `
+)
 
 func helpFlag(arg string) bool {
 	return arg == "-h" || arg == "-help" || arg == "--help"
@@ -113,6 +129,9 @@ Commands:
 				if strings.HasPrefix(sub.name, name+" ") {
 					fmt.Fprintf(&b, "\n  %s\n    %s\n", sub.usage(), strings.ReplaceAll(sub.description, "\n", "\n    "))
 				}
+			}
+			if name == "gomote" || strings.HasPrefix(name, "gomote ") {
+				b.WriteString(gomoteHelp)
 			}
 			if name == "gerrit" || strings.HasPrefix(name, "gerrit ") || name == "search cls" {
 				b.WriteString(gerritHelp)

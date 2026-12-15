@@ -1,83 +1,65 @@
 package cortex
 
 import (
+	"embed"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
+	"strings"
+
+	"patel.codes/llm/internal/library"
 )
 
 const (
-	SystemProfileDefault  = "default"
-	SystemProfileSocratic = "socratic"
-	SystemProfileDogfood  = "dogfood"
+	SystemProfileDefault = "default"
+	SystemProfileDogfood = "dogfood"
 )
 
-var builtInSystemProfiles = []string{SystemProfileDefault, SystemProfileSocratic, SystemProfileDogfood}
+var (
+	ErrUnknownSystemProfile = errors.New("unknown system profile")
 
-// IsBuiltInSystemProfile treats an unset profile
-// as the built-in default.
-func IsBuiltInSystemProfile(name string) bool {
-	return name == "" || slices.Contains(builtInSystemProfiles, name)
+	//go:embed templates/profiles/*.md
+	profileFS embed.FS
+	profiles  = library.New("internal/cortex", "templates/profiles", profileFS, validateProfile)
+)
+
+func SystemProfiles() []string { return profiles.Names() }
+
+func validateProfile(name, body string) error {
+	for _, headless := range []bool{false, true} {
+		if _, err := renderProfileBody(name, body, headless); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func systemProfileDir() (string, error) {
-	home, err := os.UserHomeDir()
+func renderSystemProfile(name string, headless bool) (string, error) {
+	body, ok := profiles.Lookup(name)
+	if !ok {
+		return "", fmt.Errorf("%w: %q", ErrUnknownSystemProfile, name)
+	}
+	return renderProfileBody(name, body, headless)
+}
+
+func renderProfileBody(name, body string, headless bool) (string, error) {
+	out, err := render(name, body, struct{ Headless bool }{headless})
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "yah", "sys"), nil
+	if strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("empty system profile %q", name)
+	}
+	return out, nil
 }
 
-func SystemProfiles() ([]string, error) {
-	names := slices.Clone(builtInSystemProfiles)
-	dir, err := systemProfileDir()
-	if err != nil {
-		return nil, err
+func profileBehavior(name string, headless bool) (string, string, error) {
+	if name == "" {
+		name = SystemProfileDefault
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return names, nil
+	body, err := renderSystemProfile(name, headless)
+	if err != nil || name != SystemProfileDogfood {
+		return body, "", err
 	}
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if filepath.Ext(name) != ".md" {
-			continue
-		}
-		mode := entry.Type()
-		if mode&os.ModeSymlink != 0 {
-			info, err := os.Stat(filepath.Join(dir, name))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			mode = info.Mode()
-		}
-		if mode.IsRegular() {
-			names = append(names, name)
-		}
-	}
-	return names, nil
-}
-
-func readSystemProfile(name string, headless bool) (string, error) {
-	if filepath.Base(name) != name || filepath.Ext(name) != ".md" {
-		return "", fmt.Errorf("invalid system profile %q", name)
-	}
-	dir, err := systemProfileDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return RenderUserSystemFile(path, string(data), headless)
+	base, err := renderSystemProfile(SystemProfileDefault, headless)
+	return base, body, err
 }

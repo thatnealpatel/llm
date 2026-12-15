@@ -31,6 +31,7 @@ var (
 )
 
 const (
+	bashPromotionDelay       = time.Minute
 	taskBreadthCap           = 32
 	taskRingCap              = 1024
 	taskRingByteCap          = 64 << 10
@@ -67,6 +68,20 @@ type taskState struct {
 	cancelled bool
 	ring      []string
 	ringBytes int
+}
+
+// Only the owner decides whether the
+// worker replies inline or on the bus.
+// The turn waits for reply even after
+// cancellation, until cleanup completes.
+type bashAttachment struct {
+	turnDone  <-chan struct{}
+	turnCause func() error
+	reply     chan completedToolCall
+	task      *taskState
+	runDone   <-chan struct{}
+	exited    chan struct{}
+	timer     *time.Timer
 }
 
 type taskProgress struct {
@@ -159,9 +174,10 @@ func (task *taskState) tail(lines int) []string {
 }
 
 type toolRequest struct {
-	AgentID string
-	Tool    string
-	Input   jsontext.Value
+	allowPromotion bool
+	AgentID        string
+	Tool           string
+	Input          jsontext.Value
 
 	MutModel   string
 	MutBackend string
@@ -180,7 +196,7 @@ func toolContext(base context.Context, timeout time.Duration) (context.Context, 
 	return timed, cancel, stopTimeout
 }
 
-func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelCauseFunc, stopTimeout context.CancelFunc, call toolCall) {
+func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelCauseFunc, stopTimeout context.CancelFunc, call toolCall, exited chan struct{}) {
 	defer cancel(nil)
 	defer stopTimeout()
 	call.progress = func(text string) {
@@ -201,6 +217,10 @@ func (e *toolExecutor) runTaskWorker(run context.Context, cancel context.CancelC
 		}
 	}
 	result, runErr := e.executeToolResult(run, call)
+	if exited != nil {
+		// Spill enrichment is not command execution time.
+		close(exited)
+	}
 	if runErr != nil && result.Error == nil {
 		result.Error = runErr
 	}
@@ -384,7 +404,7 @@ func (e *toolExecutor) classifyMetadata(ctx context.Context, content, systemProm
 	}
 	oneshoot, err := e.owner.newHelper(ctx, Params{
 		SessionID:        e.owner.session,
-		Inference:        &inference,
+		Settings:         &store.Runtime{Inference: inference},
 		HTTPClient:       e.owner.httpClient,
 		IgnoredProviders: e.owner.ignoredProviders,
 		Models:           e.owner.models,
@@ -577,7 +597,7 @@ func (e *toolExecutor) toolEvent(call toolCall, phase ToolPhase, output string, 
 		Detail:       detail,
 	}
 	switch phase {
-	case ToolStart:
+	case ToolStart, ToolPromoted:
 		event.Input, event.StartedAt, event.Timeout = slices.Clone(call.Input), call.started, call.bash.Timeout
 	case ToolProgress:
 		event.Output = output
@@ -621,7 +641,12 @@ func taskResultContent(slug, tool string, terminal Terminal, result tools.Result
 	case OutcomeCancelled:
 		status = fmt.Sprintf("Task %q (%s) was cancelled.", slug, tool)
 	case OutcomeError:
-		status = fmt.Sprintf("Task %q (%s) failed: %v", slug, tool, terminal.Err)
+		status = fmt.Sprintf("Task %q (%s) failed.", slug, tool)
+		// The error normally accompanies output, but the output may have
+		// spilled.
+		if terminal.Err != nil && !strings.Contains(result.Output, terminal.Err.Error()) {
+			result.Output = mergeToolError(result.Output, terminal.Err)
+		}
 	default:
 		status = fmt.Sprintf("Task %q (%s) finished.", slug, tool)
 	}
@@ -653,9 +678,21 @@ func (e *toolExecutor) runTool(ctx context.Context, request toolRequest) (string
 			return e.runSyntheticTool(ctx, request, tools.Result{Output: err.Error(), Error: err}, err)
 		}
 		call.bash = cmd
-		if cmd.Background != "" {
-			if err := e.startBash(ctx, call); err != nil {
+		var attachment *bashAttachment
+		if cmd.Background == "" && request.allowPromotion && e.findTool(tools.TaskName) != nil && (cmd.Timeout == 0 || cmd.Timeout > bashPromotionDelay) {
+			attachment = &bashAttachment{
+				turnDone:  ctx.Done(),
+				turnCause: func() error { return context.Cause(ctx) },
+				reply:     make(chan completedToolCall, 1),
+			}
+		}
+		if cmd.Background != "" || attachment != nil {
+			if err := e.startBash(ctx, call, attachment); err != nil {
 				return e.runSyntheticTool(ctx, request, tools.Result{Output: err.Error(), Error: err}, err)
+			}
+			if attachment != nil {
+				completed := <-attachment.reply
+				return completed.spillPath, completed.result, completed.elapsed
 			}
 			return "", tools.Result{Output: fmt.Sprintf("Task %q started.", cmd.Background)}, time.Since(call.started)
 		}
@@ -674,12 +711,16 @@ func (e *toolExecutor) runTool(ctx context.Context, request toolRequest) (string
 	return completed.spillPath, completed.result, completed.elapsed
 }
 
-func (e *toolExecutor) startBash(ctx context.Context, call toolCall) error {
+func (e *toolExecutor) startBash(ctx context.Context, call toolCall, attachment *bashAttachment) error {
 	if e.findTool(tools.TaskName) == nil {
 		return errors.New("background requires tool_task")
 	}
 	call.Input = slices.Clone(call.Input)
-	start := &startBashRequest{response: make(chan error, 1), call: call}
+	start := &startBashRequest{
+		attachment: attachment,
+		response:   make(chan error, 1),
+		call:       call,
+	}
 	if err := e.owner.Ask(ctx, start); err != nil {
 		return err
 	}

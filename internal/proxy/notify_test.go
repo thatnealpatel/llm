@@ -13,8 +13,10 @@ import (
 )
 
 func TestNotify(t *testing.T) {
-	const chatID int64 = -1001234567890
-	const text = "  **ready** ✓\nnext  "
+	const (
+		chatID int64 = -1001234567890
+		text         = "  **ready** ✓\nnext  "
+	)
 	for _, tt := range []struct {
 		name     string
 		session  string

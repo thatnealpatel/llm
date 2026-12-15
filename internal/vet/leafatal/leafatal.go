@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 	"patel.codes/llm/internal/vet"
 )
 
@@ -68,9 +69,24 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 func reportFinal(pass *analysis.Pass, call *ast.CallExpr, nearest *ast.IfStmt, body *ast.BlockStmt) {
-	if nearest != nil && body != nil && len(body.List) > 0 && body.List[len(body.List)-1] == nearest {
-		pass.Reportf(call.Pos(), "use Errorf for final got/want assertions")
+	if nearest == nil || body == nil || len(body.List) == 0 || body.List[len(body.List)-1] != nearest {
+		return
 	}
+	for _, stmt := range body.List {
+		expr, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		c, ok := expr.X.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		fn := typeutil.StaticCallee(pass.TypesInfo, c)
+		if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "testing" && fn.Name() == "Helper" {
+			return
+		}
+	}
+	pass.Reportf(call.Pos(), "use Errorf for final got/want assertions")
 }
 
 func formatIndex(pass *analysis.Pass, call *ast.CallExpr) int {

@@ -300,7 +300,7 @@ func (a *Agent) compactProjection(ctx context.Context, plan *compactionPlan) (co
 
 func (a *Agent) runCompactionCurator(ctx context.Context, plan *compactionPlan, settings store.InferenceSettings, fallback bool) (continuationSeed, error) {
 	curator, err := a.newHelper(ctx, Params{
-		Inference:        &settings,
+		Settings:         &store.Runtime{Inference: settings},
 		HTTPClient:       a.httpClient,
 		IgnoredProviders: a.ignoredProviders,
 		Catalog:          a.catalog,

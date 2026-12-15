@@ -207,7 +207,7 @@ func TestFetchErrorBodyNotSurfaced(t *testing.T) {
 	if res.Error == nil {
 		t.Fatalf("got nil error, want a 403 error")
 	}
-	if strings.Contains(res.Error.Error(), injection) { //yah:exempt errprose: Untrusted response-body injection must not be disclosed in the error.
+	if strings.Contains(res.Error.Error(), injection) {
 		t.Errorf("error = %q, want it to omit the untrusted response body", res.Error)
 	}
 }

@@ -119,9 +119,10 @@ func TestScanSymlinkScope(t *testing.T) {
 		"b/.lake", "b/.yah/link", "b/.yfs/link", "b/.yfs-temp.swp",
 		".config/yah/.git",
 		".config/yah/project-key/extra.md",
+		".config/yah/sys/profile.md", ".config/yah/sys/system.md",
 		".config/yah/sys/nested/profile.md", ".config/yah/sys/notes.txt",
 	}
-	walked := []string{"b/alias", "b/s/link", ".config/yah/s", ".config/yah/system.md", ".config/yah/sys/profile.md"}
+	walked := []string{"b/alias", "b/s/link", ".config/yah/s", ".config/yah/system.md"}
 	for _, name := range append(excluded, walked...) {
 		file := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

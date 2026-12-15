@@ -149,7 +149,7 @@ func TestClaudeCompletionReleasesTreeCapacity(t *testing.T) {
 		if got, want := in.Workspace, directory; got != want {
 			t.Errorf("native working directory = %q, want %q", got, want)
 		}
-		harness, err := cortex.HarnessContext(parent.runtime, directory, toolProject(directory))
+		harness, err := cortex.HarnessContext(parent.runtime, directory, toolProject(directory), false)
 		if err != nil {
 			t.Fatalf("render child harness context: %v", err)
 		}
@@ -452,7 +452,7 @@ func TestClaudeHarnessContextPrecedesAssignmentAndSteering(t *testing.T) {
 		}
 		close(gate)
 		in := <-launched
-		harness, err := cortex.HarnessContext(parent.runtime, directory, location)
+		harness, err := cortex.HarnessContext(parent.runtime, directory, location, false)
 		if err != nil {
 			t.Fatalf("render child harness context: %v", err)
 		}

@@ -56,10 +56,10 @@ func TestSessionDirectory(t *testing.T) {
 		t.Error("page and refresh disagree")
 	}
 	for _, want := range []string{
-		`class="overlay-title">a</li>`,
+		`class="overlay-title">a <span class="host-count">(2)</span></li>`,
 		`href="http://100.64.0.7:10003/yah/chat?session=` + testUUIDC,
 		`href="http://100.64.0.7:10002/yah/chat?session=` + testUUIDB,
-		`class="overlay-title">z</li>`,
+		`class="overlay-title">z <span class="host-count">(1)</span></li>`,
 		`href="http://100.64.0.8:10001/yah/chat?session=` + testUUIDA,
 	} {
 		_, rest, ok := strings.Cut(fragment, want)
@@ -81,9 +81,18 @@ func TestSessionDirectory(t *testing.T) {
 
 func TestSessionDirectoryMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var calls atomic.Int32
+		var calls, probes atomic.Int32
 		backend := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
+			if r.Method == http.MethodGet && r.Host == "100.64.0.1:9998" && r.URL.RequestURI() == "/status" {
+				probes.Add(1)
+				w.Write([]byte(`{"util":{
+                    "cpu_busy_ticks": 1, "cpu_total_ticks": 4,
+                    "disk_total_bytes": 8589934592, "disk_free_bytes": 2684354560,
+                    "mem_total_bytes": 1000, "mem_available_bytes": 580
+                }}`))
+				return
+			}
 			if r.Method != http.MethodHead || r.URL.RequestURI() != "/yah/chat" {
 				t.Errorf("request = %s %s, want HEAD /yah/chat", r.Method, r.URL)
 			}
@@ -122,7 +131,13 @@ func TestSessionDirectoryMetadata(t *testing.T) {
 		if got, want := time.Since(start), 6*time.Second; got != want {
 			t.Errorf("refresh took %v, want %v", got, want)
 		}
-		for _, want := range []string{testUUIDA, testUUIDC, `~/p/&lt;yah&gt; <span class="agent-meta">· working</span>`, `class="agent-meta">` + testUUIDB[:8] + `</span>`} {
+		if got, want := probes.Load(), int32(1); got != want {
+			t.Errorf("status probes = %d, want %d", got, want)
+		}
+		for _, want := range []string{
+			`class="overlay-title"><span class="host-util">`, `</span>machine <span class="host-count">(3)</span>`, `69%</span>`, `25%</span>`, `42%</span>`,
+			testUUIDA, testUUIDC, `class="agent working"`, `○</span> ~/p/&lt;yah&gt;`, `○</span> …`,
+		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("missing %q in %s", want, body)
 			}
@@ -131,4 +146,12 @@ func TestSessionDirectoryMetadata(t *testing.T) {
 			t.Error("accepted metadata for a different session")
 		}
 	})
+}
+
+func TestUtilizationLevel(t *testing.T) {
+	for used, want := range map[uint64]string{0: "", 50: "", 51: "warning", 85: "warning", 86: "critical", 100: "critical"} {
+		if got := utilization(used, 100).Level; got != want {
+			t.Errorf("level at %d%% = %q, want %q", used, got, want)
+		}
+	}
 }

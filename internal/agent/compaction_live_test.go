@@ -105,7 +105,11 @@ func TestOrdinaryCompactionStartsAfterToolUnitDuringActiveTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		finalRelease := make(chan struct{})
 		curatorRelease := make(chan struct{})
-		ordinary := &laneMidturnProvider{inputTokens: 32_000, continued: make(chan struct{}), release: finalRelease}
+		ordinary := &laneMidturnProvider{
+			inputTokens: 32_000,
+			continued:   make(chan struct{}),
+			release:     finalRelease,
+		}
 		curator := &laneCompactionProvider{
 			gates:   []<-chan struct{}{curatorRelease},
 			started: make(chan int, 1),
@@ -116,7 +120,7 @@ func TestOrdinaryCompactionStartsAfterToolUnitDuringActiveTurn(t *testing.T) {
 		tool.SpillThreshold = 0.1
 		running := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: laneInference("system"),
+			Settings:  &store.Runtime{Inference: *laneInference("system")},
 			Curator:   laneInference("curator"),
 			Tools:     []tools.Tool{tool},
 			Persister: newLaneCompactionJournal(t),
@@ -172,7 +176,7 @@ func TestCapacityRecoveryWithQueuedConfiguration(t *testing.T) {
 				curator := &laneCompactionProvider{gates: []<-chan struct{}{compactionRelease}, started: make(chan int, 1)}
 				running := startLaneAgent(t, Params{
 					SessionID: testSessionID,
-					Inference: laneInference("system"),
+					Settings:  &store.Runtime{Inference: *laneInference("system")},
 					Curator:   laneInference("curator"),
 					Tools:     []tools.Tool{newLaneTool("work", nil)},
 					Persister: newLaneCompactionJournal(t),
@@ -234,7 +238,7 @@ func TestCapacityRecoveryWaitsForActiveBackgroundCompaction(t *testing.T) {
 		journal := newLaneCompactionJournal(t)
 		running := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: laneInference("system"),
+			Settings:  &store.Runtime{Inference: *laneInference("system")},
 			Curator:   laneInference("curator"),
 			Tools:     []tools.Tool{newLaneTool("work", nil)},
 			Persister: journal,
@@ -440,7 +444,7 @@ func TestOrdinaryCompactionDiscardsMeasurementFromPriorEpoch(t *testing.T) {
 		}
 		running := startLaneAgent(t, Params{
 			SessionID: testSessionID,
-			Inference: laneInference("system"),
+			Settings:  &store.Runtime{Inference: *laneInference("system")},
 			Curator:   laneInference("curator"),
 			Tools:     []tools.Tool{newLaneTool("work", nil)},
 			Persister: newLaneCompactionJournal(t),
@@ -490,7 +494,7 @@ func TestOrdinaryCompactionPreservesOverlappingTurns(t *testing.T) {
 		ordinary := &laneProvider{responses: []*llm.Response{trigger}}
 		curator := &laneCompactionProvider{gates: []<-chan struct{}{release}, started: make(chan int, 1)}
 		finished := make(chan struct{}, 1)
-		running := startLaneAgent(t, Params{SessionID: testSessionID, Inference: laneInference("system"), Curator: laneInference("curator"), Persister: journal, HTTPClient: testClient(t, &fixtureRouter{
+		running := startLaneAgent(t, Params{SessionID: testSessionID, Settings: &store.Runtime{Inference: *laneInference("system")}, Curator: laneInference("curator"), Persister: journal, HTTPClient: testClient(t, &fixtureRouter{
 			primary: scriptHandler{complete: ordinary.respond},
 			curator: scriptHandler{complete: curator.respond},
 			nudge:   scriptHandler{complete: (&laneProvider{}).respond},

@@ -243,27 +243,21 @@ type SpeedModeResult struct {
 }
 
 type journalMutation struct {
-	turn           *chatRequest
-	messages       []store.MessageInput
-	history        []llm.Message
-	final          bool
-	diagnostic     string
-	data           []byte
-	effort         *llm.Effort
-	thinkingBudget *int
-	// A model swap sets model, provider,
-	// caps and systemPrompt together;
-	// systemPrompt alone replaces only the
-	// prompt guidance.
-	systemPrompt      *string
-	systemProfile     *string
-	announcement      string
-	model             *llm.Model
-	provider          llm.Provider
-	caps              llm.Caps
-	compactionSetting *int
-	cause             error
-	response          chan journalCommit
+	turn       *chatRequest
+	messages   []store.MessageInput
+	history    []llm.Message
+	final      bool
+	diagnostic string
+	data       []byte
+	// runtime replaces the Agent's settings
+	// once its record commits. A model swap
+	// also sets provider and caps.
+	runtime      *store.Runtime
+	announcement string
+	provider     llm.Provider
+	caps         llm.Caps
+	cause        error
+	response     chan journalCommit
 }
 
 type journalCommit struct {

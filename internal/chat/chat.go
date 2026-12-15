@@ -348,19 +348,15 @@ func (h *handler) sendRecords(ws *websocket.Conn, after *uint64, size *int64) er
 	if info.Size() == *size {
 		return nil
 	}
-	records, latest, err := h.recordsAfter(*after)
+	records, reset, err := h.recordsAfter(*after)
 	if err != nil {
 		return err
 	}
-	if *after > latest {
+	if reset {
 		if err := hermes.Frame.Send(ws, serverMessage{Type: "reset"}); err != nil {
 			return err
 		}
 		*after = 0
-		records, _, err = h.recordsAfter(0)
-		if err != nil {
-			return err
-		}
 	}
 	for _, record := range records {
 		body, err := templates.Render("record", record)
@@ -412,18 +408,19 @@ func (h *handler) sendLive(ws *websocket.Conn, last *tui.Live, sent map[string]s
 	return nil
 }
 
-func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
+// recordsAfter resets a cursor outside the active history, such as one a rewind
+// abandoned, and returns every view.
+func (h *handler) recordsAfter(after uint64) (_ []RecordView, reset bool, _ error) {
 	replay, err := h.journal.Replay()
 	if err != nil {
-		return nil, after, err
+		return nil, false, err
 	}
-	latest := uint64(0)
+	if after != 0 && !slices.ContainsFunc(replay.Records, func(r store.Record) bool { return r.Seq == after }) {
+		after, reset = 0, true
+	}
 	views := make([]RecordView, 0, len(replay.Messages))
 	for i := 0; i < len(replay.Messages); i++ {
 		record := replay.Messages[i]
-		if record.Seq > latest {
-			latest = record.Seq
-		}
 		if record.Role == llm.RoleTool {
 			continue
 		}
@@ -445,9 +442,6 @@ func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
 				results[callIndex] = toolRecord.Message
 				cursor = toolRecord.Seq
 				consumed++
-				if cursor > latest {
-					latest = cursor
-				}
 			}
 			i += consumed
 		}
@@ -457,6 +451,14 @@ func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
 		views = append(views, h.recordView(record, cursor, results))
 	}
 	for _, record := range replay.Records {
+		if record.Type == store.RecordRewind && record.Seq > after {
+			views = append(views, RecordView{
+				Seq:    record.Seq,
+				Cursor: record.Seq,
+				System: true,
+				Text:   fmt.Sprintf("Rewound. Last entry kept: %d. Files, commands, and other external effects were not undone.", record.RewindThrough),
+			})
+		}
 		if record.Type != store.RecordDiagnostic {
 			continue
 		}
@@ -465,7 +467,6 @@ func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
 			if json.Unmarshal(record.Data, &notice) != nil {
 				continue
 			}
-			latest = max(latest, record.Seq)
 			if record.Seq > after {
 				views = append(views, RecordView{
 					Seq:    record.Seq,
@@ -487,7 +488,6 @@ func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
 		if evidence.Reason != "cancelled" && evidence.Reason != "deadline_exceeded" {
 			continue
 		}
-		latest = max(latest, record.Seq)
 		if record.Seq > after {
 			views = append(views, RecordView{
 				Seq:          record.Seq,
@@ -498,7 +498,7 @@ func (h *handler) recordsAfter(after uint64) ([]RecordView, uint64, error) {
 		}
 	}
 	slices.SortFunc(views, func(a, b RecordView) int { return cmp.Compare(a.Seq, b.Seq) })
-	return views, latest, nil
+	return views, reset, nil
 }
 
 func (h *handler) recordView(record store.MessageRecord, cursor uint64, results []llm.Message) RecordView {

@@ -109,14 +109,20 @@ func drainInbox(path string) ([]string, error) {
 	return texts, f.Truncate(0)
 }
 
-// Hook delivers queued messages to a PostToolUse
-// or Stop hook.
-func Hook(stdin io.Reader, stdout io.Writer) error {
+// Hook handles session teardown or delivers queued messages to a worker.
+func Hook(stdin io.Reader, stdout io.Writer, sessionEnd func(string) error) error {
 	var event struct {
-		Name string `json:"hook_event_name"`
+		Name      string `json:"hook_event_name"`
+		SessionID string `json:"session_id"`
 	}
 	if err := json.UnmarshalRead(stdin, &event); err != nil {
 		return err
+	}
+	if event.Name == "SessionEnd" {
+		if sessionEnd == nil {
+			return errors.New("claude hook: missing SessionEnd handler")
+		}
+		return sessionEnd(event.SessionID)
 	}
 	if event.Name != "PostToolUse" && event.Name != "Stop" {
 		return fmt.Errorf("claude hook: unsupported event %q", event.Name)

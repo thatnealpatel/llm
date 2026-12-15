@@ -4,8 +4,6 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -23,7 +21,7 @@ func TestYetworkServerInfo(t *testing.T) {
 	}
 
 	response := httptest.NewRecorder()
-	server.UntrustedMux.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/info", nil))
+	server.UntrustedMux.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
 	if got, want := response.Code, http.StatusOK; got != want {
 		t.Fatalf("status = %d, want %d", got, want)
 	}
@@ -40,24 +38,12 @@ func TestYetworkServerInfo(t *testing.T) {
 	if got, want := info.Health["/ready"], "ok"; got != want {
 		t.Errorf("health = %q, want %q", got, want)
 	}
-	for key, suffix := range map[string]string{"mem": "G", "disk": "G"} {
-		value, ok := info.Util[key]
-		if !ok || !strings.HasSuffix(value, suffix) {
-			t.Errorf("util[%q] = %q, want value ending in %q", key, value, suffix)
-		}
-	}
-	if got, want := info.Util["cpu"], `^[0-9]+\.[0-9]%$`; !regexp.MustCompile(want).MatchString(got) {
-		t.Errorf("util[cpu] = %q, want match %q", got, want)
-	}
-	if _, ok := info.Util["cores"]; !ok {
-		t.Errorf("util missing cores, want core count")
-	}
-	if got, want := len(info.Util), 4; got != want {
-		t.Errorf("util entries = %d, want %d", got, want)
+	if info.Util.Cores == 0 || info.Util.MemTotalBytes == 0 || info.Util.DiskTotalBytes == 0 {
+		t.Errorf("util = %+v, want machine capacity", info.Util)
 	}
 
 	head := httptest.NewRecorder()
-	server.UntrustedMux.ServeHTTP(head, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/info", nil))
+	server.UntrustedMux.ServeHTTP(head, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/status", nil))
 	if got, want := head.Code, http.StatusOK; got != want {
 		t.Errorf("HEAD status = %d, want %d", got, want)
 	}
@@ -68,9 +54,9 @@ func TestYetworkServerInfo(t *testing.T) {
 
 func TestInfoEmptyHealth(t *testing.T) {
 	mux := http.NewServeMux()
-	installInfo(mux, func() map[string]string { return nil })
+	installStatus(mux, func() map[string]string { return nil })
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/info", nil))
+	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
 	var info ServerInfo
 	if err := json.UnmarshalRead(w.Body, &info); err != nil {
 		t.Fatalf("decode info: %v", err)

@@ -1962,11 +1962,39 @@ func TestInferenceOpencodeNoKeyFailsClosed(t *testing.T) {
 	}
 }
 
+func TestInferenceOpencodeNonChat(t *testing.T) {
+	up := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.Host != "opencode.ai" {
+			t.Errorf("upstream = %s, TLS = %t, want https://opencode.ai", r.Host, r.TLS != nil)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/inference/go/openai/v1/decisions":
+			io.WriteString(w, `{"answers":[{"type":"predicate","probability":0.75}]}`)
+		case "/inference/go/openai/v1/embeddings":
+			io.WriteString(w, `{"data":[{"index":0,"embedding":[0.5,0.25]}]}`)
+		default:
+			t.Errorf("unexpected upstream path %q", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	p := newOpencodeProxy(t, up, "oc-test-key")
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.servePeer(w, r, "sandbox-1")
+	}))
+	prob, err := llm.Predicate(t.Context(), srv.Client(), srv.URL, "blue sky", "Is a color mentioned?")
+	if err != nil || prob != 0.75 {
+		t.Errorf("Predicate = %v, %v, want 0.75, nil", prob, err)
+	}
+	vectors, err := llm.Embeddings(t.Context(), srv.Client(), srv.URL, []string{"blue sky"})
+	if err != nil || !reflect.DeepEqual(vectors, [][]float32{{0.5, 0.25}}) {
+		t.Errorf("Embeddings = %v, %v, want [[0.5 0.25]], nil", vectors, err)
+	}
+}
+
 func TestInferenceOpencodeUpstreamPath(t *testing.T) {
 	for _, tc := range []struct{ route, wantPath string }{
 		{"/v1/chat/completions", "/inference/go/openai/v1/chat/completions"},
-		{"/v1/decisions", "/inference/go/openai/v1/decisions"},
-		{"/v1/embeddings", "/inference/go/openai/v1/embeddings"},
 		{"/v1/unknown", ""},
 		{"/v1/%65mbeddings", ""},
 	} {
@@ -4040,7 +4068,14 @@ func TestInferenceCodexExhaustedOverloadReachesClient(t *testing.T) {
 		if response != nil {
 			t.Errorf("response = %v, want nil", response)
 		}
-		if got, want := err.Error(), "codex: server_is_overloaded: overloaded"; got != want { //yah:exempt errprose: Retry exhaustion must preserve the provider code and message; attempt count is checked separately.
+		se, ok := err.(*codex.StreamError)
+		if !ok {
+			t.Fatalf("error = %T, want *codex.StreamError", err)
+		}
+		if se.Code != "server_is_overloaded" || se.Message != "overloaded" {
+			t.Errorf("stream error = %+v, want server_is_overloaded/overloaded", se)
+		}
+		if got, want := se.Error(), "codex: server_is_overloaded: overloaded"; got != want {
 			t.Errorf("error = %q, want %q", got, want)
 		}
 		if got, want := attempts.Load(), int64(codexMaxOverloadRetries+1); got != want {
@@ -4258,7 +4293,7 @@ func TestInferenceCodexUnauthorizedAfterRefresh(t *testing.T) {
 				checkUnauthorized(w)
 				ws := httptest.NewRecorder()
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/responses", nil)
-				p.serveCodexWebSocket(ws, r, "sandbox-1")
+				p.serveCodexWebSocket(ws, r, "sandbox-1", "sandbox-1.tail.ts.net")
 				checkUnauthorized(ws)
 				wantTotalAttempts = 1
 				wantLogCount = 1
@@ -4295,6 +4330,24 @@ func TestInferenceCodexUnauthorizedAfterRefresh(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCodexBlockReasonIgnoresOtherErrors(t *testing.T) {
+	for _, data := range []string{
+		`{"error":{"code":"invalid_request_error","message":"Invalid parameter"}}`,
+		`{"error":{"code":"server_is_overloaded","message":"Request blocked."}}`,
+		`{"type":"response.completed","response":{"error":{"code":"cyber_policy"}}}`,
+	} {
+		if got := codexBlockReason(200, []byte(data)); got != "" {
+			t.Errorf("unexpected alert %q for %s", got, data)
+		}
+	}
+	const blocked = `{"error":{"code":"invalid_request_error","message":"Request blocked."}}`
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		if got := codexBlockReason(status, []byte(blocked)); got != "" {
+			t.Errorf("unexpected alert %q for retryable status %d", got, status)
+		}
 	}
 }
 
@@ -4823,7 +4876,7 @@ func TestProxyUntrustedPeerIdentity(t *testing.T) {
 		want                       int
 		wantBody                   string
 	}{
-		{"FailedLookup", failed, http.MethodGet, "/info", nil, http.StatusServiceUnavailable, "peer identity unavailable"},
+		{"FailedLookup", failed, http.MethodGet, "/status", nil, http.StatusServiceUnavailable, "peer identity unavailable"},
 		{"SandboxQuotas", sandbox, http.MethodGet, CodexQuotasPath, http.Header{"X-Forwarded-For": {"100.64.0.1"}}, http.StatusOK, `{"selected_account":"spare","accounts":{}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

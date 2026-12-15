@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -40,6 +40,32 @@ func (h *koaHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.URL.Host = r.Host
 	h.requests = append(h.requests, r)
 	_, _ = io.WriteString(w, h.body)
+}
+
+func TestRunGomote(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // Only running a workload needs mote.
+	tr := &koaHTTP{body: "gotip-linux-arm64\n"}
+	var out bytes.Buffer
+	env := &Env{
+		Tailscale: &koaStatus{},
+		Client:    httptest.NewTestServer(t, tr).Client(),
+		Stdout:    &out,
+		Stderr:    io.Discard,
+	}
+	if err := Run(t.Context(), env, []string{"gomote", "list"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.requests) != 1 || tr.requests[0].URL.Path != "/gomote/builders" || out.String() != tr.body {
+		t.Fatalf("list: requests %v, output %q", tr.requests, out.String())
+	}
+	out.Reset()
+	tr.body = "tailscaled://runner\n"
+	if err := Run(t.Context(), env, []string{"gomote", "create", "gotip-linux-arm64"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.requests) != 2 || tr.requests[1].URL.Path != "/gomote/create" || out.String() != tr.body {
+		t.Errorf("create: requests %v, output %q", tr.requests, out.String())
+	}
 }
 
 func TestRunGerritSearchRouting(t *testing.T) {
@@ -82,28 +108,74 @@ func TestRunGerritSearchRouting(t *testing.T) {
 	}
 }
 
-func TestRunGoChangeView(t *testing.T) {
-	tr := &koaHTTP{body: gerritMagic + `{}`}
-	server := httptest.NewTestServer(t, tr)
-	var out bytes.Buffer
-	env := &Env{
-		Client: server.Client(),
-		Stdout: &out,
-		Stderr: io.Discard,
-		Gerrit: "go",
-	}
-	if err := Run(t.Context(), env, []string{"gerrit", "view", "tools~master~Iabc"}); err != nil {
-		t.Fatalf("view: %v", err)
-	}
-	var paths []string
-	for _, r := range tr.requests {
-		paths = append(paths, r.URL.Path)
-	}
-	if want := []string{"/changes/tools~master~Iabc/detail", "/changes/tools~master~Iabc/comments"}; !reflect.DeepEqual(paths, want) {
-		t.Errorf("paths = %q, want %q", paths, want)
-	}
-	if got := out.String(); !strings.Contains(got, "comments\n") {
-		t.Errorf("output = %q, want rendered comments", got)
+func TestRunChangeView(t *testing.T) {
+	const revision = "1111111111111111111111111111111111111111"
+	for _, tt := range []struct {
+		name, response, want, wantErr string
+		unresolved, vote              int
+	}{
+		{
+			name:     "ConflictsDespiteApproval",
+			response: `{"submit_type":"MERGE_IF_NECESSARY","mergeable":false}`,
+			want:     "false",
+			vote:     2,
+		},
+		{
+			name:       "MergeableDespiteReview",
+			response:   `{"submit_type":"MERGE_IF_NECESSARY","mergeable":true}`,
+			want:       "true",
+			unresolved: 3,
+			vote:       -2,
+		},
+		{
+			name:     "StaleRevisionPlaceholder",
+			response: `{"mergeable":false,"commit_merged":false,"content_merged":false}`,
+			want:     "unavailable",
+		},
+		{
+			name:     "MissingResult",
+			response: `{}`,
+			wantErr:  "missing mergeable result",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/changes/123/detail":
+					fmt.Fprintf(w, gerritMagic+`{"current_revision":%q,"revisions":{%q:{"_number":3}},"unresolved_comment_count":%d,"labels":{"Code-Review":{"value":%d}}}`, revision, revision, tt.unresolved, tt.vote)
+				case "/changes/123/revisions/" + revision + "/mergeable":
+					io.WriteString(w, gerritMagic+tt.response)
+				case "/changes/123/comments":
+					io.WriteString(w, gerritMagic+`{}`)
+				default:
+					t.Errorf("unexpected request (mergeability must use the displayed SHA): %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			var out bytes.Buffer
+			err := Run(t.Context(), &Env{
+				Client: server.Client(),
+				Stdout: &out,
+				Stderr: io.Discard,
+				Gerrit: "go",
+			}, []string{"gerrit", "view", "123"})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("error = %v, want %q", err, tt.wantErr)
+				}
+				if out.Len() != 0 {
+					t.Errorf("output = %q, want no partial view", out.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("revision %s ps3\nmergeable %s\nunresolved-threads %d\nlabels\n  Code-Review %+d\nmessages\ncomments\n", revision, tt.want, tt.unresolved, tt.vote)
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want %q", out.String(), want)
+			}
+		})
 	}
 }
 
@@ -176,7 +248,6 @@ func TestSessionTag(t *testing.T) {
 		{
 			name:   "Claude",
 			flag:   "1",
-			yah:    "yah",
 			claude: "claude",
 			want:   "Claude-Session: claude",
 		},
@@ -188,21 +259,24 @@ func TestSessionTag(t *testing.T) {
 			want:   "Yah-Session: yah",
 		},
 		{
-			name: "MissingClaude",
+			name:   "NestedClaude",
+			flag:   "1",
+			yah:    "yah",
+			claude: "claude",
+			want:   "Yah-Session: yah",
+		},
+		{
+			name: "NestedClaudeMissingID",
 			flag: "1",
 			yah:  "yah",
+			want: "Yah-Session: yah",
 		},
+		{name: "MissingClaude", flag: "1"},
 		{name: "MissingYah", claude: "claude"},
 		{name: "Neither"},
 		{
-			name:   "IgnoreInvalidYah",
-			flag:   "1",
-			yah:    "two tokens",
-			claude: "claude",
-			want:   "Claude-Session: claude",
-		},
-		{
 			name:   "IgnoreInvalidClaude",
+			flag:   "1",
 			yah:    "yah",
 			claude: "two tokens",
 			want:   "Yah-Session: yah",
@@ -224,23 +298,42 @@ func TestSessionTag(t *testing.T) {
 }
 
 func TestSessionTagValidation(t *testing.T) {
-	for _, tt := range []struct{ name, flag string }{
-		{name: "YAH_SESSION"},
-		{name: "CLAUDE_CODE_SESSION_ID", flag: "1"},
+	for _, tt := range []struct{ name, variable, flag, claude string }{
+		{name: "Yah", variable: "YAH_SESSION"},
+		{
+			name:     "Claude",
+			variable: "CLAUDE_CODE_SESSION_ID",
+			flag:     "1",
+		},
+		{
+			name:     "NestedClaude",
+			variable: "YAH_SESSION",
+			flag:     "1",
+			claude:   "claude",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("CLAUDECODE", tt.flag)
+			t.Setenv("YAH_SESSION", "")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", tt.claude)
 			for _, value := range []string{"session-123_abc", "session-世界", "two tokens", "token\nInjected: value", "token\t", "token\u00a0", "token\x01"} {
-				t.Setenv(tt.name, value)
+				t.Setenv(tt.variable, value)
 				got, err := SessionTag()
 				if value == "session-123_abc" || value == "session-世界" {
 					if err != nil {
-						t.Errorf("SessionTag(%q) error = %v, want nil", value, err)
+						t.Fatalf("SessionTag(%q) error = %v, want nil", value, err)
+					}
+					prefix := "Yah-Session: "
+					if tt.variable == "CLAUDE_CODE_SESSION_ID" {
+						prefix = "Claude-Session: "
+					}
+					if want := prefix + value; got != want {
+						t.Errorf("SessionTag(%q) = %q, want %q", value, got, want)
 					}
 					continue
 				}
-				if err == nil || !strings.Contains(err.Error(), tt.name) { //yah:exempt selected environment variable is required diagnostic content
-					t.Errorf("SessionTag(%q) error = %v, want validation naming %s", value, err, tt.name)
+				if err == nil || !strings.Contains(err.Error(), tt.variable) {
+					t.Errorf("SessionTag(%q) error = %v, want validation naming %s", value, err, tt.variable)
 				}
 				if got != "" {
 					t.Errorf("SessionTag(%q) = %q, want empty tag", value, got)

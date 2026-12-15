@@ -127,6 +127,8 @@ func TestCLWatcherTransitions(t *testing.T) {
 			{changesPath, "0", 503, nil},
 			{changesPath, "0", 200, firstPage},
 			{changesPath, "1", 200, merged},
+			{changesPath + "2/comments", "", 200, initial},
+			{changesPath + "3/comments", "", 200, marker + `}`},
 			{changesPath + "4/comments", "", 503, nil},
 			{changesPath, "0", 200, firstPage},
 			{changesPath, "1", 200, merged},
@@ -251,7 +253,7 @@ func TestCLWatcherTransitions(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); watcher.run(ctx) }()
 		synctest.Wait()
-		for poll, want := range []int{0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3} {
+		for poll, want := range []int{0, 0, 0, 2, 2, 2, 2, 2, 2, 3, 3, 3, 4, 4, 5, 5, 5, 6, 6} {
 			if poll != 0 {
 				time.Sleep(clPollInterval)
 				synctest.Wait()
@@ -275,8 +277,11 @@ func TestCLWatcherTransitions(t *testing.T) {
 			t.Errorf("gerrit requests got %d, want %d", got, want)
 		}
 		if want := []string{
+			"MAINTAINER merged CL 2; list any other outstanding work you have that may not be merged for MAINTAINER attention.",
+			"MAINTAINER merged CL 3; list any other outstanding work you have that may not be merged for MAINTAINER attention.",
 			"MAINTAINER left comments for you to address on CL 5",
 			"MAINTAINER left comments for you to address on CL 5",
+			"MAINTAINER merged CL 5; list any other outstanding work you have that may not be merged for MAINTAINER attention.",
 			"MAINTAINER left comments for you to address on CL 5",
 		}; !slices.Equal(deliveries, want) {
 			t.Errorf("deliveries got %v, want %v", deliveries, want)
@@ -385,7 +390,7 @@ func TestCLWatcherMergeIssues(t *testing.T) {
 			if got, want := commits, 4; got != want {
 				t.Errorf("commits after instance %d got %d, want %d", instance, got, want)
 			}
-			wantComments := 9
+			wantComments := 13
 			if instance == 1 {
 				wantComments += 5
 			}

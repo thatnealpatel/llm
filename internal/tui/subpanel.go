@@ -236,6 +236,15 @@ func (r *registry) applyTool(ev agent.ToolEvent) {
 	}
 
 	if ev.TaskSlug != "" {
+		if ev.Phase == agent.ToolPromoted && ev.AgentID == "" {
+			main := r.byID[mainAgentID]
+			if index, ok := main.activityIDs[ev.CallID]; ok {
+				main.discardActivity(index)
+				if len(main.activityIDs) == 0 {
+					main.status = statusIdle
+				}
+			}
+		}
 		r.applyTask(ev)
 		return
 	}
@@ -278,7 +287,7 @@ func (r *registry) applyTool(ev agent.ToolEvent) {
 func (r *registry) applyTask(ev agent.ToolEvent) {
 	id := "task:" + ev.CallID
 	row := r.byID[id]
-	if ev.Phase == agent.ToolStart && row == nil {
+	if row == nil && (ev.Phase == agent.ToolStart || ev.Phase == agent.ToolPromoted) {
 		startedAt := ev.StartedAt
 		if startedAt.IsZero() {
 			startedAt = time.Now()
@@ -302,7 +311,7 @@ func (r *registry) applyTask(ev agent.ToolEvent) {
 		return
 	}
 	switch ev.Phase {
-	case agent.ToolStart:
+	case agent.ToolStart, agent.ToolPromoted:
 		row.pushActivityFor(ev.CallID, "→ "+activityLabel(strings.TrimPrefix(ev.Name, tools.NamePrefix), ev.Detail))
 	case agent.ToolProgress:
 		row.pushActivity(activityProgress, ev.Output)

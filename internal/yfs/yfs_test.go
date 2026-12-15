@@ -2,6 +2,7 @@ package yfs
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,14 +31,27 @@ func TestSyncPublishesPolicyWithoutWaitingForProjection(t *testing.T) {
 		t.Fatalf("open disk: %v", err)
 	}
 	p := policy{Epoch: "epoch", Projects: map[string]string{"a/project": "remote"}}
-	if err := d.save(&state{Node: "sandbox", Files: make(map[string]record)}); err != nil {
+	const profile = ".config/yah/sys/profile.md"
+	old := record{
+		Fingerprint: fingerprint{Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("local"))), Mode: 0o644},
+		Epoch:       p.Epoch,
+		Seq:         1,
+	}
+	missing := old
+	missing.Seq = 2
+	s := state{
+		Node:   "sandbox",
+		Policy: p,
+		Files:  map[string]record{profile: old, ".config/yah/sys/system.md": missing},
+	}
+	if err := d.save(&s); err != nil {
 		t.Fatalf("save enrollment: %v", err)
 	}
 	if err := d.close(); err != nil {
 		t.Fatalf("close enrollment: %v", err)
 	}
 	policyName := yfspath.PolicyFile(filepath.Join(home, "a", "project"))
-	for _, name := range []string{"a/local", "a/project/edit", policyName} {
+	for _, name := range []string{"a/local", "a/project/edit", policyName, profile} {
 		file := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatalf("create parent: %v", err)
@@ -58,7 +72,7 @@ func TestSyncPublishesPolicyWithoutWaitingForProjection(t *testing.T) {
 				t.Errorf("write policy: %v", err)
 			}
 		case "/yfs/v1/snapshot":
-			page := page{Cursor: "epoch:0", Entries: []entry{
+			page := page{Cursor: "epoch:2", Entries: []entry{
 				{
 					Path:    "a/project/edit",
 					Deleted: true,
@@ -92,8 +106,7 @@ func TestSyncPublishesPolicyWithoutWaitingForProjection(t *testing.T) {
 			if string(body) != "local" {
 				t.Errorf("upload body = %q, want local", body)
 			}
-			writes.Add(1)
-			fmt.Fprint(w, `{"seq":1}`)
+			fmt.Fprintf(w, `{"seq":%d}`, writes.Add(1)+2)
 		default:
 			t.Errorf("unexpected request: %s", req.URL.Path)
 			http.NotFound(w, req)
@@ -116,6 +129,9 @@ func TestSyncPublishesPolicyWithoutWaitingForProjection(t *testing.T) {
 	}
 	if got := writes.Load(); got != 2 {
 		t.Errorf("unmanaged writes = %d, want 2", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, profile)); err != nil || string(data) != "local" {
+		t.Errorf("local profile = %q, %v; want local, nil", data, err)
 	}
 	body, err := os.ReadFile(filepath.Join(root, "edit"))
 	if err != nil {

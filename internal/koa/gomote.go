@@ -11,7 +11,7 @@ func (k *koa) gomote(ctx context.Context, verb string, args []string) error {
 	if verb == "create" && (len(args) != 1 || !security.ValidGomoteName(args[0])) {
 		return errUsage
 	}
-	if verb == "builders" && len(args) != 0 {
+	if verb == "list" && len(args) != 0 {
 		return errUsage
 	}
 	base, err := k.base(ctx, security.TagProxy)

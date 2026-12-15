@@ -191,12 +191,7 @@ func TestPackageVariants(t *testing.T) {
  const Ignored T = 1
  func f(x T) { _ = x == Ignored }
 `})
-	yet := check(t, "patel.codes/llm/cmd/yet", map[string]string{"yet.go": `package main
- type T int
- const Ignored T = 1
- func f(x T) { _ = x == Ignored }
-`})
-	idx := &module.Index{Pkgs: []*packages.Package{caller, variant, self, ordinary, yet, external, synthetic}}
+	idx := &module.Index{Pkgs: []*packages.Package{caller, variant, self, ordinary, external, synthetic}}
 	assertNames(t, Run(idx), []string{"a.Match"})
 	slices.Reverse(idx.Pkgs)
 	assertNames(t, Run(idx), []string{"a.Match"})

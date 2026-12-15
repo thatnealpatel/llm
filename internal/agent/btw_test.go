@@ -28,7 +28,7 @@ func TestBTWProjectionAndRecording(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginContextCompaction: %v", err)
 		}
-		if _, err := journal.EndContextCompaction(begun.StartSeq, *testParams.Inference, btwMessageInput(t, assistantMsg("compacted summary"))); err != nil {
+		if _, err := journal.EndContextCompaction(begun.StartSeq, testParams.Settings.Inference, btwMessageInput(t, assistantMsg("compacted summary"))); err != nil {
 			t.Fatalf("EndContextCompaction: %v", err)
 		}
 		commitBTWMessage(t, journal, llm.Message{Role: llm.RoleSystem, Text: "retained notice"})
@@ -41,7 +41,7 @@ func TestBTWProjectionAndRecording(t *testing.T) {
 		params := testParams
 		model := *testModel
 		model.MaxOutputTokens = 1234
-		params.Inference = testInference(&model, "sys")
+		params.Settings = &store.Runtime{Inference: *testInference(&model, "sys")}
 		params.Persister, params.HTTPClient = journal, testClient(t, provider)
 		params.Tools = []tools.Tool{echoTool()}
 		a := mustNew(t, &params)
@@ -290,7 +290,7 @@ func newBTWJournal(t *testing.T) *store.Journal {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	journal, err := journals.CreateMain(testSessionID, store.RuntimeBaseline{Inference: *testParams.Inference})
+	journal, err := journals.CreateMain(testSessionID, *testParams.Settings)
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}

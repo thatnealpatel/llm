@@ -206,9 +206,7 @@ func newLaneCompactionJournal(t *testing.T, fill ...string) *store.Journal {
 	if err != nil {
 		t.Fatalf("store.NewStore: %v", err)
 	}
-	journal, err := journalStore.CreateMain(testSessionID, store.RuntimeBaseline{
-		Inference: *laneInference("system"),
-	})
+	journal, err := journalStore.CreateMain(testSessionID, store.Runtime{Inference: *laneInference("system")})
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -232,7 +230,7 @@ func startLaneCompactionAgent(t *testing.T, persister store.Persister, ordinary,
 	t.Helper()
 	return startLaneAgent(t, Params{
 		SessionID: testSessionID,
-		Inference: laneInference("system"),
+		Settings:  &store.Runtime{Inference: *laneInference("system")},
 		Curator:   laneInference("curator"),
 		Persister: persister,
 		Sink:      sink,

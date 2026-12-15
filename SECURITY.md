@@ -92,29 +92,20 @@ yahnet is configured with the following
 Tailscale ACLs that create the security
 boundaries we rely on:
 
-```json
+```hujson
 "grants": [
     // Administrative access, including yahd on TCP 9998.
     {
-        "src": [
-            "autogroup:admin",
-            "tag:yah-privileged",
-        ],
+        "src": ["autogroup:admin", "tag:yah-privileged"],
         "dst": ["*"],
         "ip":  ["*"],
     },
-
     // Human-facing services.
     {
         "src": ["autogroup:member"],
-        "dst": [
-            "tag:yah-privileged",
-            "tag:yah-proxy",
-            "tag:yah-supermarket",
-        ],
-        "ip": ["tcp:9999"],
+        "dst": ["tag:yah-privileged", "tag:yah-proxy", "tag:yah-supermarket"],
+        "ip":  ["tcp:9999"],
     },
-
     // Proxy: Module downloads, logs, and generation records.
     {
         "src": ["tag:yah-proxy"],
@@ -126,68 +117,46 @@ boundaries we rely on:
         "dst": ["tag:yah-supermarket"],
         "ip":  ["tcp:9999"],
     },
-
     // Command center: sandbox yahd, including upgrades.
     {
         "src": ["tag:yah-proxy"],
         "dst": ["tag:yah-sandbox"],
         "ip":  ["tcp:9998"],
     },
-
     // Sandbox session connections.
     {
         "src": ["tag:yah-proxy", "tag:yah-supermarket"],
         "dst": ["tag:yah-sandbox"],
         "ip":  ["tcp:10000-10099"],
     },
-
     // Sandbox access to application services and releases.
     {
         "src": ["tag:yah-sandbox"],
-        "dst": [
-            "tag:yah-mirror",
-            "tag:yah-proxy",
-            "tag:yah-supermarket",
-        ],
-        "ip": ["tcp:9001"],
+        "dst": ["tag:yah-mirror", "tag:yah-proxy", "tag:yah-supermarket"],
+        "ip":  ["tcp:9001"],
     },
-
     // Supermarket: Untrusted service access and release downloads.
     {
         "src": ["tag:yah-supermarket"],
         "dst": ["tag:yah-mirror", "tag:yah-proxy"],
         "ip":  ["tcp:9001"],
     },
-
     // Supermarket: Gerrit notifications via the trusted chat broker.
     {
         "src": ["tag:yah-supermarket"],
         "dst": ["tag:yah-proxy"],
         "ip":  ["tcp:9999"],
     },
-
     // Sandbox and mote connectivity.
     {
         "src": ["tag:yah-sandbox"],
         "dst": ["tag:mote"],
-        "ip":  ["*"],
+        "ip":  ["tcp:6683"],
     },
     {
         "src": ["tag:mote"],
-        "dst": ["tag:mote", "tag:yah-sandbox"],
-        "ip":  ["*"],
-    },
-
-    // Gomote access: https://github.com/thatnealpatel/yah/issues/1508
-    {
-        "src": ["tag:yah-proxy"],
         "dst": ["tag:mote"],
-        "ip":  ["tcp:10000-10099"],
-    },
-    {
-        "src": ["tag:mote"],
-        "dst": ["tag:yah-proxy"],
-        "ip":  ["tcp:9001"],
+        "ip":  ["tcp:6683"],
     },
 ],
 ```

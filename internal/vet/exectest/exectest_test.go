@@ -14,7 +14,7 @@ import (
 )
 
 func TestCommand(t *testing.T) {
-	cmd := exec.Command("echo", "hello") // want "exec.Command is banned in tests"
+	cmd := exec.Command("echo", "hello") // want "avoid subprocesses"
 	_ = cmd
 }
 `
@@ -22,14 +22,20 @@ func TestCommand(t *testing.T) {
 const commandContextSrc = `package ctx
 
 import (
-	"context"
+	c "context"
 	"os/exec"
 	"testing"
 )
 
 func TestCommandContext(t *testing.T) {
-	cmd := exec.CommandContext(context.Background(), "echo") // want "exec.CommandContext is banned in tests"
-	_ = cmd
+	_ = exec.CommandContext(c.Background(), "git", "status") // want "avoid subprocesses"
+	_ = exec.Command("git", "status") // want "avoid subprocesses"
+	_ = exec.CommandContext(t.Context(), "curl", "https://example.com") // want "avoid subprocesses"
+	program := "git"
+	_ = exec.CommandContext(t.Context(), program) // want "avoid subprocesses"
+	const git = "git"
+	_ = exec.CommandContext(t.Context(), git, "status")
+	_ = exec.CommandContext(t.Context(), "git", "status")
 }
 `
 
@@ -59,7 +65,7 @@ import (
 )
 
 func TestAliased(t *testing.T) {
-	cmd := x.Command("echo") // want "exec.Command is banned in tests"
+	cmd := x.Command("echo") // want "avoid subprocesses"
 	_ = cmd
 }
 `

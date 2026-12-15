@@ -289,7 +289,7 @@ func (r *Replica) scanPolicies(ctx context.Context, tree treeScan) error {
 		if err != nil {
 			return err
 		}
-		if removed || !entry.IsDir() && key != "sys" {
+		if removed || !entry.IsDir() {
 			continue
 		}
 		sub, err := openAt(dir, key, unix.O_RDONLY|unix.O_DIRECTORY, 0)
@@ -300,37 +300,10 @@ func (r *Replica) scanPolicies(ctx context.Context, tree treeScan) error {
 		if err != nil {
 			return err
 		}
-		if key == "sys" {
-			err = r.scanProfiles(ctx, sub, name, tree)
-		} else {
-			err = r.scanFile(ctx, sub, leaf, policyFile, tree)
-		}
+		err = r.scanFile(ctx, sub, leaf, policyFile, tree)
 		sub.Close()
 		if err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-func (r *Replica) scanProfiles(ctx context.Context, dir *os.File, parent string, tree treeScan) error {
-	names, err := dir.Readdirnames(-1)
-	if errors.Is(err, os.ErrPermission) {
-		r.skip(tree, parent, err)
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, leaf := range names {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		name := path.Join(parent, leaf)
-		if yfspath.AllowsPolicy(name) {
-			if err := r.scanFile(ctx, dir, leaf, name, tree); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

@@ -19,7 +19,6 @@ type ContextPersister interface {
 	SnapshotContext() (*store.ContextSnapshot, error)
 	BeginContextCompaction(compactThroughSeq uint64) (*store.ContextSnapshot, error)
 	EndContextCompaction(uint64, store.InferenceSettings, ...store.MessageInput) (*store.ContextSnapshot, error)
-	AppendCompactionSetting(int) error
 }
 
 type ContextAttemptKind string
@@ -100,8 +99,8 @@ func (s contextView) lastSeq() uint64 {
 }
 
 func (a *Agent) compactionThreshold() *int {
-	if a.compactionOverride != nil {
-		return new(*a.compactionOverride)
+	if override := a.settings.CompactionOverride; override != nil {
+		return new(*override)
 	}
 	if a.id != "" {
 		if a.childCompactionDefault == nil {
@@ -109,7 +108,7 @@ func (a *Agent) compactionThreshold() *int {
 		}
 		return new(*a.childCompactionDefault)
 	}
-	return a.model.CompactionThreshold()
+	return a.settings.Inference.Model.CompactionThreshold()
 }
 
 type compactionAdmission struct {

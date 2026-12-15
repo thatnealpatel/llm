@@ -95,8 +95,8 @@ func SharedFiles(yield func(string) bool) {
 }
 
 // AllowsPolicy admits shared
-// configuration files, system profiles,
-// and keyed project policy.
+// configuration files and keyed project
+// policy.
 func AllowsPolicy(name string) bool {
 	for shared := range SharedFiles {
 		if name == shared {
@@ -108,10 +108,8 @@ func AllowsPolicy(name string) bool {
 	if !ok || !Valid(name) {
 		return false
 	}
-	if key == "sys" {
-		return !strings.Contains(leaf, "/") && strings.HasSuffix(leaf, ".md")
-	}
-	return key != "system.md" && leaf == "system.md"
+	// The former profile directory is not a project policy key.
+	return key != "sys" && key != "system.md" && leaf == "system.md"
 }
 
 // Project reports whether name uses the

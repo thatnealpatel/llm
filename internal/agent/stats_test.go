@@ -101,7 +101,7 @@ func submitStreamingTelemetryTurn(t *testing.T, a *Agent) {
 		t.Fatalf("admission error = %v, want nil", response.Err)
 	}
 	if completion := <-done; completion.Err != nil {
-		t.Fatalf("completion error = %v, want nil", completion.Err) //yah:exempt leafatal: callers require completed turn telemetry for TokPerSec assertions
+		t.Fatalf("completion error = %v, want nil", completion.Err)
 	}
 }
 

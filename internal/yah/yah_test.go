@@ -37,7 +37,7 @@ import (
 	"patel.codes/llm/internal/store"
 )
 
-func testBaseline(t *testing.T) store.RuntimeBaseline {
+func testBaseline(t *testing.T) store.Runtime {
 	t.Helper()
 	model := llm.Model{
 		URI:             "http://model",
@@ -48,11 +48,9 @@ func testBaseline(t *testing.T) store.RuntimeBaseline {
 		Temperature:     0.5,
 	}
 	temperature := model.Temperature
-	return store.RuntimeBaseline{
-		Inference: store.InferenceSettings{
-			Model: model, Sampling: store.Sampling{Temperature: &temperature}, SystemPrompt: "system",
-		},
-	}
+	return store.Runtime{Inference: store.InferenceSettings{
+		Model: model, Sampling: store.Sampling{Temperature: &temperature}, SystemPrompt: "system",
+	}}
 }
 
 func TestWriteJSONAnswer(t *testing.T) {
@@ -97,7 +95,7 @@ func TestFreshMainCompactionUsesStartupModel(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			model := *test.model
 			model.URI = "http://model.example"
-			var baseline store.RuntimeBaseline
+			var baseline store.Runtime
 			baseline.Inference = inferenceSettings(&model, "system")
 
 			st, err := store.NewStore(t.TempDir())
@@ -115,7 +113,7 @@ func TestFreshMainCompactionUsesStartupModel(t *testing.T) {
 			}
 			a, err := agent.New(t.Context(), &agent.Params{
 				SessionID: id,
-				Inference: &baseline.Inference,
+				Settings:  &baseline,
 				Models:    registry,
 				Catalog:   llm.NewFrozenCatalog(map[string]llm.Caps{model.ModelID: {}}),
 				Persister: journal,
@@ -352,7 +350,7 @@ func TestBuildToolsCodexStrictSchemas(t *testing.T) {
 		model.URI = server.URL
 		inference := inferenceSettings(&model, "system")
 		a, err := agent.New(t.Context(), &agent.Params{
-			SessionID: "session", Inference: &inference,
+			SessionID: "session", Settings: &store.Runtime{Inference: inference},
 			HTTPClient: client, Catalog: llm.NewFrozenCatalog(map[string]llm.Caps{model.ModelID: {}}),
 			Tools: configured,
 		})
@@ -526,12 +524,12 @@ func TestShutdownSessionAgent(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				inference := testBaseline(t).Inference
+				runtime := testBaseline(t)
 				ctx, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
 				a, err := agent.New(ctx, &agent.Params{
-					Inference: &inference,
-					Catalog:   llm.NewFrozenCatalog(map[string]llm.Caps{inference.Model.ModelID: {}}),
+					Settings: &runtime,
+					Catalog:  llm.NewFrozenCatalog(map[string]llm.Caps{runtime.Inference.Model.ModelID: {}}),
 				})
 				if err != nil {
 					t.Fatalf("agent.New: %v", err)
@@ -693,13 +691,13 @@ func TestDirectFeedbackAndDeposit(t *testing.T) {
 					wantPaths = append(wantPaths, "/debug/"+sessionID+".tar.gz")
 					switch {
 					case tc.corpusStatus != 0:
-						if !errors.Is(err, debug.ErrRemoteStatus) || !strings.Contains(err.Error(), "feedback not recorded") { //yah:exempt errprose: The USER notice must say the feedback was lost.
+						if !errors.Is(err, debug.ErrRemoteStatus) || !strings.Contains(err.Error(), "feedback not recorded") {
 							t.Fatalf("corpus failure = %v, want not recorded", err)
 						}
 						wantArchive = ""
 					case tc.feedbackStatus != 0:
 						wantPaths = append(wantPaths, "/feedback")
-						if !errors.Is(err, debug.ErrRemoteStatus) || !strings.Contains(err.Error(), "corpus uploaded") { //yah:exempt errprose: The USER notice must preserve the successful deposit.
+						if !errors.Is(err, debug.ErrRemoteStatus) || !strings.Contains(err.Error(), "corpus uploaded") {
 							t.Fatalf("remote failure = %v, want retained deposit and remote status", err)
 						}
 					default:
@@ -788,7 +786,8 @@ func TestMainRejectsUnknownFlag(t *testing.T) {
 	}
 }
 
-func TestMainLaunchDirectory(t *testing.T) {
+func mainTestHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	homeDir, rootDir, downloadsDir := security.HomeDir, security.Root, security.DownloadsDir
@@ -797,6 +796,11 @@ func TestMainLaunchDirectory(t *testing.T) {
 		security.HomeDir, security.Root, security.DownloadsDir = homeDir, rootDir, downloadsDir
 		security.SessionsDir, security.HistoryFile = sessionsDir, historyFile
 	})
+	return home
+}
+
+func TestMainLaunchDirectory(t *testing.T) {
+	home := mainTestHome(t)
 
 	root := filepath.Join(home, ".yah", "jj")
 	for _, test := range []struct {
@@ -1031,19 +1035,18 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 					id := uuid.NewV7().String()
 					model := *llm.CodexGPT61Sol
 					model.URI = "http://model.example"
-					var baseline store.RuntimeBaseline
 					parts, err := agent.MainPromptParts("personality", []string{"tool_read"}, "standing policy", true, "")
 					if err != nil {
 						t.Fatalf("MainPromptParts: %v", err)
 					}
-					baseline.Inference = inferenceSettings(&model, parts.String())
+					runtime := &store.Runtime{Inference: inferenceSettings(&model, parts.String())}
 					registry, err := llm.NewRegistry(model.URI)
 					if err != nil {
 						t.Fatalf("NewRegistry: %v", err)
 					}
 					var journal *store.Journal
 					if path != "Fresh" {
-						journal, err = st.CreateMain(id, baseline)
+						journal, err = st.CreateMain(id, *runtime)
 						if err != nil {
 							t.Fatalf("CreateMain: %v", err)
 						}
@@ -1051,14 +1054,15 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 							profile  = "code-review.md"
 							snapshot = "\n# Review profile {{.Base}}\n"
 						)
-						if _, err := journal.CommitSystemPrompt(snapshot, profile, ""); err != nil {
-							t.Fatalf("CommitSystemPrompt: %v", err)
+						runtime.SystemProfile, runtime.Inference.SystemPrompt = profile, snapshot
+						if _, err := journal.CommitRuntime(runtime, ""); err != nil {
+							t.Fatalf("CommitRuntime: %v", err)
 						}
 						replay, err := journal.Replay()
 						if err != nil {
 							t.Fatalf("Replay before replacement: %v", err)
 						}
-						baseline, parts, err = agent.Resume(agent.ResumeParams{
+						runtime, parts, err = agent.Resume(agent.ResumeParams{
 							Replay:           replay,
 							Models:           registry,
 							StandingPolicy:   "new standing policy",
@@ -1068,11 +1072,11 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 						if err != nil {
 							t.Fatalf("Resume before replacement: %v", err)
 						}
-						if got, want := baseline.SystemProfile, profile; got != want {
+						if got, want := runtime.SystemProfile, profile; got != want {
 							t.Errorf("profile before replacement = %q, want %q", got, want)
 						}
 					}
-					parts, err = applyPromptOptions(journal, &baseline, parts, nil, &text)
+					parts, err = applyPromptOptions(journal, runtime, parts, nil, &text)
 					if err != nil {
 						t.Fatalf("applyPromptOptions: %v", err)
 					}
@@ -1080,7 +1084,7 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 						t.Errorf("parts = %+v, want %+v", got, want)
 					}
 					if path == "Fresh" {
-						journal, err = st.CreateMain(id, baseline)
+						journal, err = st.CreateMain(id, *runtime)
 						if err != nil {
 							t.Fatalf("CreateMain literal: %v", err)
 						}
@@ -1101,11 +1105,7 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 					if got, want := resumed.PromptPolicy, store.PromptLiteral; got != want {
 						t.Errorf("policy = %q, want %q", got, want)
 					}
-					storedProfile := replay.Baseline.SystemProfile
-					if path != "Fresh" {
-						storedProfile = replay.Records[len(replay.Records)-1].SystemProfile
-					}
-					if got, want := storedProfile, ""; got != want {
+					if got, want := replay.Runtime.SystemProfile, ""; got != want {
 						t.Errorf("stored replacement profile = %q, want %q", got, want)
 					}
 					if got, want := resumed.Inference.SystemPrompt, text; got != want {
@@ -1114,16 +1114,16 @@ func TestMainPromptReplacementPersistence(t *testing.T) {
 					if got, want := resumedParts.String(), text; got != want {
 						t.Errorf("resumed parts = %q, want %q", got, want)
 					}
-					before := resumed
-					if _, err := applyPromptOptions(journal, &resumed, resumedParts, new(""), nil); !errors.Is(err, errPromptAppend) {
+					before := *resumed
+					if _, err := applyPromptOptions(journal, resumed, resumedParts, new(""), nil); !errors.Is(err, errPromptAppend) {
 						t.Errorf("append error = %v, want %v", err, errPromptAppend)
 					}
-					preserved, err := applyPromptOptions(journal, &resumed, resumedParts, nil, nil)
+					preserved, err := applyPromptOptions(journal, resumed, resumedParts, nil, nil)
 					if err != nil {
 						t.Fatalf("omitted replacement: %v", err)
 					}
-					if got, want := resumed, before; !reflect.DeepEqual(got, want) {
-						t.Errorf("preserved baseline = %+v, want %+v", got, want)
+					if got, want := *resumed, before; !reflect.DeepEqual(got, want) {
+						t.Errorf("preserved runtime = %+v, want %+v", got, want)
 					}
 					if got, want := preserved.String(), text; got != want {
 						t.Errorf("preserved parts = %q, want %q", got, want)
@@ -1150,13 +1150,13 @@ func TestPromptReplacementWriteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	baseline := testBaseline(t)
-	baseline.SystemProfile = "code-review.md"
-	journal, err := st.CreateMain(uuid.NewV7().String(), baseline)
+	runtime := testBaseline(t)
+	runtime.SystemProfile = "code-review.md"
+	journal, err := st.CreateMain(uuid.NewV7().String(), runtime)
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
-	before := baseline
+	before := runtime
 	if err := os.Chmod(journal.Path(), 0o400); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
@@ -1165,15 +1165,15 @@ func TestPromptReplacementWriteFailure(t *testing.T) {
 			t.Errorf("restore mode: %v", err)
 		}
 	})
-	parts, err := applyPromptOptions(journal, &baseline, &cortex.Parts{Base: "old"}, nil, new("replacement"))
+	parts, err := applyPromptOptions(journal, &runtime, &cortex.Parts{Base: "old"}, nil, new("replacement"))
 	if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("replacement error = %v, want %v", err, os.ErrPermission)
 	}
 	if got, want := parts == nil, true; got != want {
 		t.Errorf("no publishable parts = %t, want %t", got, want)
 	}
-	if got, want := baseline, before; !reflect.DeepEqual(got, want) {
-		t.Errorf("baseline = %+v, want %+v", got, want)
+	if got, want := runtime, before; !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime = %+v, want %+v", got, want)
 	}
 	replay, err := journal.Replay()
 	if err != nil {

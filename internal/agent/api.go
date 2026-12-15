@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-
-	"patel.codes/llm/internal/llm"
 )
 
 // Ask delivers request to the owner. The context governs
@@ -56,20 +54,7 @@ func (a *Agent) drain(ctx context.Context) error {
 // so callers may use it before [Agent.Run] starts. Once
 // Run is running, only [RuntimeStatusRequest] is safe.
 func (a *Agent) InitialRuntimeStatus() RuntimeStatus {
-	model := *a.model
-	caps := cloneCaps(a.caps)
-	return RuntimeStatus{
-		Model:              model,
-		Sampling:           a.provider.Sampling(),
-		SystemProfile:      a.systemProfile,
-		ReasoningCaps:      caps,
-		Effort:             llm.Clamp(model.Effort, caps),
-		ThinkingBudget:     model.ThinkingBudget,
-		CompactionSetting:  a.compactionThreshold(),
-		SystemPrompt:       a.systemPrompt,
-		SystemPromptTokens: a.provider.EstimateTokens(a.systemPrompt),
-		agent:              a.status,
-	}
+	return a.snapshotRuntimeStatus()
 }
 
 // chatParams configures one foreground turn.

@@ -68,7 +68,7 @@ func (s *subagentTool) prepareClaude(ctx context.Context, in subagentInput, dire
 		return failBeforeEpoch(err)
 	}
 	if resume == nil {
-		harnessContext, err := cortex.HarnessContext(parent.runtime, directory, toolProject(directory))
+		harnessContext, err := cortex.HarnessContext(parent.runtime, directory, toolProject(directory), false)
 		if err != nil {
 			return failBeforeEpoch(err)
 		}

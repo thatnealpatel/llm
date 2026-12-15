@@ -49,16 +49,12 @@ func testInferenceSettings(system string) InferenceSettings {
 	}
 }
 
-func testRuntimeBaseline() RuntimeBaseline {
+func initialRuntime() Runtime {
 	inference := testInferenceSettings("system")
 	inference.Model.MaxOutputTokens = 1
 	inference.Model.ContextWindow = 2
 	inference.Effort = llm.EffortNone
-	curator := testInferenceSettings("curator")
-	return RuntimeBaseline{
-		Inference: inference,
-		Curator:   &curator,
-	}
+	return Runtime{Inference: inference}
 }
 
 func testDispatchBaseline(t *testing.T, session string) DispatchBaseline {
@@ -125,7 +121,7 @@ func createDispatch(t *testing.T) (*Store, *Journal) {
 	return store, journal
 }
 
-func createMain(root, session string, baseline RuntimeBaseline) (*Journal, error) {
+func createMain(root, session string, baseline Runtime) (*Journal, error) {
 	s, err := NewStore(root)
 	if err != nil {
 		return nil, err
@@ -133,7 +129,7 @@ func createMain(root, session string, baseline RuntimeBaseline) (*Journal, error
 	return s.CreateMain(session, baseline)
 }
 
-func mustCreateMain(t *testing.T, root, session string, baseline RuntimeBaseline) *Journal {
+func mustCreateMain(t *testing.T, root, session string, baseline Runtime) *Journal {
 	t.Helper()
 	journal, err := createMain(root, session, baseline)
 	if err != nil {
@@ -167,7 +163,7 @@ func createStoreWithMain(t *testing.T, root, session string) (*Store, *Journal) 
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	main, err := store.CreateMain(session, testRuntimeBaseline())
+	main, err := store.CreateMain(session, initialRuntime())
 	if err != nil {
 		t.Fatalf("CreateMain: %v", err)
 	}
@@ -260,7 +256,7 @@ func TestDispatchOperationsRequireLease(t *testing.T) {
 		t.Errorf("Resume error = %v, want only ErrLeaseBusy", err)
 	}
 
-	main := mustCreateMain(t, t.TempDir(), childSession, testRuntimeBaseline())
+	main := mustCreateMain(t, t.TempDir(), childSession, initialRuntime())
 	if _, err := main.Replay(); err != nil {
 		t.Errorf("main Replay without lease: %v", err)
 	}
@@ -759,34 +755,9 @@ func TestDispatchResumeEpochs(t *testing.T) {
 	}
 }
 
-func TestRuntimeBaselineRoundTrip(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(*RuntimeBaseline)
-	}{
-		{name: "CuratorOptional", mutate: func(b *RuntimeBaseline) { b.Curator = nil }},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			baseline := testRuntimeBaseline()
-			test.mutate(&baseline)
-			want := baseline
-			baseline.SystemProfile = "code-review.md"
-			journal := mustCreateMain(t, t.TempDir(), testSession, baseline)
-			replay, err := journal.Replay()
-			if err != nil {
-				t.Fatalf("Replay: %v", err)
-			}
-			if got := *replay.Baseline; !reflect.DeepEqual(got, want) {
-				t.Errorf("baseline = %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
 func TestMainCanonicalLayout(t *testing.T) {
 	root := t.TempDir()
-	journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, root, testSession, initialRuntime())
 	if got, want := journal.Path(), filepath.Join(root, testSession, "main.jsonl"); got != want {
 		t.Errorf("path = %q, want %q", got, want)
 	}
@@ -921,7 +892,7 @@ func TestCorruptJournalSealsWritesButNotReads(t *testing.T) {
 }
 
 func TestTransientBaselineReadFailureLeavesJournalWritable(t *testing.T) {
-	journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	original, err := os.ReadFile(journal.Path())
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
@@ -1023,17 +994,17 @@ func TestDispatchAssistantToolUnitIsOrdered(t *testing.T) {
 
 func TestDispatchScopeRejectsMainRecords(t *testing.T) {
 	_, journal := createDispatch(t)
-	if _, err := journal.CommitSystemPrompt("bad", "", ""); !errors.Is(err, ErrInvalid) {
-		t.Errorf("dispatch system prompt append error = %v, want %v", err, ErrInvalid)
+	if _, err := journal.CommitRuntime(testRuntime(), ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("dispatch runtime append error = %v, want %v", err, ErrInvalid)
 	}
-	main := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	main := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	if err := main.AppendDispatchTerminal(DispatchTerminal{Outcome: DispatchOK}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("main terminal append error = %v, want %v", err, ErrInvalid)
 	}
 }
 
 func TestDiagnosticAssistantArtifactsStayOutsideOperationalReplay(t *testing.T) {
-	journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	data := jsontext.Value(`{
 		"excluded_from_history": true,
 		"partial": true,
@@ -1104,13 +1075,6 @@ func TestDispatchDiagnosticRoundTrip(t *testing.T) {
 }
 
 func TestJournalBaselinesRequireCompleteInferenceSettings(t *testing.T) {
-	containers := []struct {
-		name string
-		key  string
-	}{
-		{"Inference", "inference"},
-		{"Curator", "curator"},
-	}
 	fields := []struct {
 		name string
 		key  string
@@ -1121,50 +1085,56 @@ func TestJournalBaselinesRequireCompleteInferenceSettings(t *testing.T) {
 		{"ThinkingBudget", "thinking_budget"},
 		{"SystemPrompt", "system_prompt"},
 	}
-	for _, scope := range []string{"Runtime", "Dispatch"} {
-		for _, container := range containers {
-			for _, field := range fields {
-				t.Run(scope+container.name+field.name, func(t *testing.T) {
-					root := t.TempDir()
-					store, err := NewStore(root)
-					if err != nil {
-						t.Fatalf("NewStore: %v", err)
-					}
-					var (
-						journal *Journal
-						lease   *Lease
-					)
-					if scope == "Runtime" {
-						journal, err = store.CreateMain(testSession, testRuntimeBaseline())
-					} else {
-						journal, lease, err = store.CreateDispatch(testSession, testDispatch, testDispatchBaseline(t, testSession), "prompt")
-					}
-					if err != nil {
-						t.Fatalf("Create journal: %v", err)
-					}
-					if lease != nil {
-						t.Cleanup(func() {
-							if err := lease.Close(); err != nil {
-								t.Errorf("Close dispatch lease: %v", err)
-							}
-						})
-					}
-					malformBaselineInference(t, journal.Path(), container.key, field.key)
-					if scope == "Runtime" {
-						_, err = store.OpenMain(testSession)
-					} else {
-						_, err = journal.ReplayDispatch()
-					}
-					if !errors.Is(err, ErrInvalid) {
-						t.Errorf("replay error = %v, want %v", err, ErrInvalid)
-					}
-				})
-			}
+	for _, container := range []struct {
+		name string
+		path []string
+	}{
+		{"Runtime", []string{"runtime", "inference"}},
+		{"Dispatch", []string{"inference"}},
+		{"DispatchCurator", []string{"curator"}},
+	} {
+		for _, field := range fields {
+			t.Run(container.name+field.name, func(t *testing.T) {
+				root := t.TempDir()
+				store, err := NewStore(root)
+				if err != nil {
+					t.Fatalf("NewStore: %v", err)
+				}
+				var (
+					journal *Journal
+					lease   *Lease
+				)
+				if container.name == "Runtime" {
+					journal, err = store.CreateMain(testSession, initialRuntime())
+				} else {
+					journal, lease, err = store.CreateDispatch(testSession, testDispatch, testDispatchBaseline(t, testSession), "prompt")
+				}
+				if err != nil {
+					t.Fatalf("Create journal: %v", err)
+				}
+				if lease != nil {
+					t.Cleanup(func() {
+						if err := lease.Close(); err != nil {
+							t.Errorf("Close dispatch lease: %v", err)
+						}
+					})
+				}
+				malformBaselineInference(t, journal.Path(), append(container.path, field.key)...)
+				if container.name == "Runtime" {
+					_, err = store.OpenMain(testSession)
+				} else {
+					_, err = journal.ReplayDispatch()
+				}
+				if !errors.Is(err, ErrInvalid) {
+					t.Errorf("replay error = %v, want %v", err, ErrInvalid)
+				}
+			})
 		}
 	}
 }
 
-func malformBaselineInference(t *testing.T, path, container, field string) {
+// malformBaselineInference deletes the baseline field that keys names.
+func malformBaselineInference(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1174,26 +1144,28 @@ func malformBaselineInference(t *testing.T, path, container, field string) {
 	if len(lines) < 2 {
 		t.Fatalf("journal lines = %d, want baseline", len(lines))
 	}
-	var record map[string]jsontext.Value
-	if err := json.Unmarshal(lines[1], &record); err != nil {
-		t.Fatalf("Unmarshal baseline: %v", err)
-	}
-	var settings map[string]jsontext.Value
-	if err := json.Unmarshal(record[container], &settings); err != nil {
-		t.Fatalf("Unmarshal %s: %v", container, err)
-	}
-	delete(settings, field)
-	record[container], err = json.Marshal(settings)
-	if err != nil {
-		t.Fatalf("Marshal settings: %v", err)
-	}
-	lines[1], err = json.Marshal(record)
-	if err != nil {
-		t.Fatalf("Marshal baseline: %v", err)
-	}
+	lines[1] = deleteJSONField(t, lines[1], keys...)
 	if err := os.WriteFile(path, bytes.Join(lines, []byte{'\n'}), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
+}
+
+func deleteJSONField(t *testing.T, object []byte, keys ...string) []byte {
+	t.Helper()
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(object, &fields); err != nil {
+		t.Fatalf("Unmarshal %s: %v", keys[0], err)
+	}
+	if len(keys) == 1 {
+		delete(fields, keys[0])
+	} else {
+		fields[keys[0]] = deleteJSONField(t, fields[keys[0]], keys[1:]...)
+	}
+	object, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("Marshal %s: %v", keys[0], err)
+	}
+	return object
 }
 
 func TestSamplingStrictPointers(t *testing.T) {
@@ -1559,14 +1531,19 @@ func TestStrictFramingAndSequence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encodeHeader: %v", err)
 	}
-	baseline, err := encodeBaseline(1, testRuntimeBaseline())
+	baseline, err := encodeRecord(Record{
+		Seq:     1,
+		Type:    RecordRuntime,
+		Runtime: new(initialRuntime()),
+	})
 	if err != nil {
-		t.Fatalf("encodeBaseline: %v", err)
+		t.Fatalf("encodeRecord: %v", err)
 	}
 	for _, tc := range []struct {
 		name string
 		data []byte
 	}{
+		{name: "MissingInitialRuntime", data: append(append([]byte{}, header...), []byte(`{"seq":1,"type":"message","role":"user","msg":{"role":"user","text":"x"}}`+"\n")...)},
 		{name: "NoFinalNewline", data: append(append([]byte{}, header...), baseline[:len(baseline)-1]...)},
 		{name: "BlankLine", data: append(append(append([]byte{}, header...), baseline...), '\n')},
 		{name: "Gap", data: append(append([]byte{}, header...), append(baseline, []byte(`{"seq":3,"type":"message","role":"user","msg":{"role":"user","text":"x"}}`+"\n")...)...)},
@@ -1588,7 +1565,7 @@ func TestStrictFramingAndSequence(t *testing.T) {
 
 func TestAppendRawAssistantUnitReplay(t *testing.T) {
 	root := t.TempDir()
-	journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, root, testSession, initialRuntime())
 	const (
 		input  = `{"query":"\u00e9","n":900719925474099312345678901,"scale":1e400}`
 		detail = `{"text":"\u0061","signature":"\u003c"}`
@@ -1605,6 +1582,9 @@ func TestAppendRawAssistantUnitReplay(t *testing.T) {
 	}
 	if _, err := journal.CommitAssistantToolUnit(assistant, tool); err != nil {
 		t.Fatalf("CommitAssistantToolUnit: %v", err)
+	}
+	if err := journal.Rewind(2); !errors.Is(err, ErrBoundary) {
+		t.Errorf("rewind before tool result = %v, want ErrBoundary", err)
 	}
 	data, err := os.ReadFile(journal.Path())
 	if err != nil {
@@ -1653,7 +1633,7 @@ func TestAppendRawAssistantUnitReplay(t *testing.T) {
 
 func TestNudgeMessageRoundTripsAsHistory(t *testing.T) {
 	root := t.TempDir()
-	journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, root, testSession, initialRuntime())
 	user, err := json.Marshal(llm.UserMessage("inspect the latest result"))
 	if err != nil {
 		t.Fatalf("Marshal user message: %v", err)
@@ -1824,7 +1804,7 @@ func TestNudgeMessageValidation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+			journal := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 			raw, err := json.Marshal(llm.Message{Role: llm.RoleSystem, Text: test.text})
 			if err != nil {
 				t.Fatalf("Marshal system message: %v", err)
@@ -1843,7 +1823,7 @@ func TestNudgeMessageValidation(t *testing.T) {
 
 func TestMainReplaySerializesWithAppend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+		journal := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 		data, err := os.ReadFile(journal.path)
 		if err != nil {
 			t.Fatalf("ReadFile: %v", err)
@@ -1884,7 +1864,7 @@ func TestMainReplaySerializesWithAppend(t *testing.T) {
 }
 
 func TestConcurrentAppendContiguous(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	const goroutines, appends = 4, 3
 	var wg sync.WaitGroup
 	errs := make(chan error, goroutines*appends)
@@ -1919,20 +1899,20 @@ func TestConcurrentAppendContiguous(t *testing.T) {
 
 func TestMainRewindPreservesRawPrefix(t *testing.T) {
 	root := t.TempDir()
-	j := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, root, testSession, initialRuntime())
 	if _, err := j.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"x"}`)}); err != nil {
 		t.Fatalf("CommitMessage: %v", err)
 	}
-	const profile = "code-review.md"
-	if _, err := j.CommitSystemPrompt("review prompt", profile, ""); err != nil {
-		t.Fatalf("CommitSystemPrompt: %v", err)
+	kept := testRuntime()
+	if _, err := j.CommitRuntime(kept, ""); err != nil {
+		t.Fatalf("CommitRuntime: %v", err)
 	}
 	raw, err := os.ReadFile(j.Path())
 	if err != nil {
 		t.Fatalf("Raw: %v", err)
 	}
-	if _, err := j.CommitSystemPrompt("subsequent prompt", "default", ""); err != nil {
-		t.Fatalf("CommitSystemPrompt after cut: %v", err)
+	if _, err := j.CommitRuntime(new(initialRuntime()), ""); err != nil {
+		t.Fatalf("CommitRuntime after cut: %v", err)
 	}
 	rewound, err := j.PublishRewind(3, childSession)
 	if err != nil {
@@ -1951,8 +1931,61 @@ func TestMainRewindPreservesRawPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if got, want := replay.Records[len(replay.Records)-1].SystemProfile, profile; got != want {
-		t.Errorf("retained transition profile = %q, want %q", got, want)
+	if got, want := replay.Runtime, kept; !reflect.DeepEqual(got, want) {
+		t.Errorf("retained runtime = %+v, want %+v", got, want)
+	}
+}
+
+func TestRepeatedRewind(t *testing.T) {
+	root := t.TempDir()
+	j := mustCreateMain(t, root, testSession, initialRuntime())
+	if _, err := j.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: []byte(`{"role":"user","text":"question"}`)}); err != nil {
+		t.Fatalf("CommitMessage question: %v", err)
+	}
+	if _, err := j.CommitMessage(testSeed("discarded answer")); err != nil {
+		t.Fatalf("CommitMessage answer: %v", err)
+	}
+	if err := j.Rewind(2); err != nil {
+		t.Fatalf("Rewind(2): %v", err)
+	}
+	if _, err := j.CommitMessage(testSeed("replacement")); err != nil {
+		t.Fatalf("CommitMessage replacement: %v", err)
+	}
+	if _, err := j.CommitRuntime(testRuntime(), ""); err != nil {
+		t.Fatalf("CommitRuntime: %v", err)
+	}
+	if err := j.Rewind(3); !errors.Is(err, ErrBoundary) {
+		t.Errorf("rewind to discarded answer: %v, want ErrBoundary", err)
+	}
+	if err := j.Rewind(5); err != nil {
+		t.Fatalf("Rewind(5): %v", err)
+	}
+	reopened, err := Open(root, testSession)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	replay, err := reopened.Replay()
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if want := []uint64{1, 2, 5}; !slices.Equal(replay.RewindCuts, want) {
+		t.Errorf("cuts = %v, want %v", replay.RewindCuts, want)
+	}
+	if got, want := replay.RewindTargets(), []uint64{2, 5}; !slices.Equal(got, want) {
+		t.Errorf("rewind targets = %v, want %v", got, want)
+	}
+	if got := replay.Records[len(replay.Records)-1].Seq; got != 7 {
+		t.Errorf("last sequence = %d, want 7", got)
+	}
+	snapshot, err := reopened.SnapshotContext()
+	if err != nil {
+		t.Fatalf("SnapshotContext: %v", err)
+	}
+	if got, want := replay.Runtime, new(initialRuntime()); !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime after abandoning a change = %+v, want %+v", got, want)
+	}
+	if got, want := suffixTexts(snapshot), []string{"question", "replacement"}; !slices.Equal(got, want) {
+		t.Errorf("context = %q, want %q", got, want)
 	}
 }
 
@@ -2044,7 +2077,7 @@ func TestDispatchMessageShapesAndInitialPrompt(t *testing.T) {
 
 func TestCanonicalReasoningRoundTrip(t *testing.T) {
 	root := t.TempDir()
-	journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	journal := mustCreateMain(t, root, testSession, initialRuntime())
 	if _, err := journal.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"before"}`)}); err != nil {
 		t.Fatalf("CommitMessage: %v", err)
 	}
@@ -2347,7 +2380,7 @@ func TestDispatchPresenceAndToolYieldRules(t *testing.T) {
 }
 
 func TestCompactionStartIsInertAndLatestStartWins(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	if _, err := j.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"A"}`)}); err != nil {
 		t.Fatalf("AppendMessage A: %v", err)
 	}
@@ -2387,7 +2420,7 @@ func TestCompactionStartIsInertAndLatestStartWins(t *testing.T) {
 
 func TestCompactionProjectionAndRewind(t *testing.T) {
 	root := t.TempDir()
-	j := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, root, testSession, initialRuntime())
 	if _, err := j.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"before"}`)}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
@@ -2416,6 +2449,9 @@ func TestCompactionProjectionAndRewind(t *testing.T) {
 	if got, want := committed.Projection.EndSeq, uint64(6); got != want {
 		t.Errorf("end sequence = %d, want %d", got, want)
 	}
+	if err := j.Rewind(5); !errors.Is(err, ErrBoundary) {
+		t.Errorf("rewind inside compaction = %v, want ErrBoundary", err)
+	}
 	before, err := j.PublishRewind(started.StartSeq, childSession)
 	if err != nil {
 		t.Fatalf("PublishRewind at start: %v", err)
@@ -2438,10 +2474,20 @@ func TestCompactionProjectionAndRewind(t *testing.T) {
 	if got, want := suffixTexts(afterSnapshot), []string{"seed state", "between"}; !slices.Equal(got, want) {
 		t.Errorf("after-end suffix = %q, want %q", got, want)
 	}
+	if err := j.Rewind(4); err != nil {
+		t.Fatalf("Rewind(4): %v", err)
+	}
+	snapshot, err := j.SnapshotContext()
+	if err != nil {
+		t.Fatalf("SnapshotContext: %v", err)
+	}
+	if got, want := suffixTexts(snapshot), []string{"before", "between"}; !slices.Equal(got, want) {
+		t.Errorf("before compaction = %q, want %q", got, want)
+	}
 }
 
 func TestCompactionEndRequiresLatestStart(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	if _, err := j.EndContextCompaction(2, testInferenceSettings("curator"), testSeed("seed")); !errors.Is(err, ErrStaleHead) {
 		t.Errorf("EndContextCompaction error = %v, want %v", err, ErrStaleHead)
 	}
@@ -2465,7 +2511,7 @@ func TestDispatchContextParity(t *testing.T) {
 	if _, err := j.EndContextCompaction(started.StartSeq, testInferenceSettings("curator"), testSeed("dispatch seed")); err != nil {
 		t.Fatalf("EndContextCompaction: %v", err)
 	}
-	if err := j.AppendCompactionSetting(750); !errors.Is(err, ErrInvalid) {
+	if _, err := j.CommitRuntime(testRuntime(), ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("dispatch setting append error = %v, want %v", err, ErrInvalid)
 	}
 	if _, err := j.ReplayDispatch(); err != nil {
@@ -2481,7 +2527,7 @@ func TestDispatchContextParity(t *testing.T) {
 }
 
 func TestCompactThroughSeqSpliceRetainsTail(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	for _, text := range []string{"A", "B", "C", "D", "E"} {
 		role := llm.RoleUser
 		if text == "B" || text == "D" {
@@ -2510,7 +2556,7 @@ func TestCompactThroughSeqSpliceRetainsTail(t *testing.T) {
 }
 
 func TestSecondCompactionCutsReorderedContext(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	commit := func(role llm.Role, text string) {
 		t.Helper()
 		if _, err := j.CommitMessage(MessageInput{Role: role, Msg: jsontext.Value(`{"role":"` + string(role) + `","text":"` + text + `"}`)}); err != nil {
@@ -2550,7 +2596,7 @@ func TestSecondCompactionCutsReorderedContext(t *testing.T) {
 }
 
 func TestSpliceSplitsUnitInvalidJournal(t *testing.T) {
-	j := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+	j := mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 	if _, err := j.CommitMessage(MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"q"}`)}); err != nil {
 		t.Fatalf("AppendMessage user: %v", err)
 	}
@@ -2583,16 +2629,16 @@ func TestSpliceSplitsUnitInvalidJournal(t *testing.T) {
 }
 
 func TestLegacySkillsFieldRejected(t *testing.T) {
-	runtimeBaseline := testRuntimeBaseline()
+	runtimeBaseline := initialRuntime()
 	dispatchBaseline := testDispatchBaseline(t, testSession)
 	for _, tt := range []struct {
 		name   string
 		record Record
 	}{
-		{name: "RuntimeBaseline", record: Record{
-			Seq:      1,
-			Type:     RecordRuntimeBaseline,
-			Baseline: &runtimeBaseline,
+		{name: "Runtime", record: Record{
+			Seq:     1,
+			Type:    RecordRuntime,
+			Runtime: &runtimeBaseline,
 		}},
 		{name: "DispatchBaseline", record: Record{
 			Seq:              1,
@@ -2621,18 +2667,10 @@ func TestLegacySkillsFieldRejected(t *testing.T) {
 	}
 }
 
-func encodeBaseline(seq uint64, baseline RuntimeBaseline) ([]byte, error) {
-	return encodeRecord(Record{
-		Seq:      seq,
-		Type:     RecordRuntimeBaseline,
-		Baseline: &baseline,
-	})
-}
-
 func TestAppendMessagePreservesTimestamp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
-		journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+		journal := mustCreateMain(t, root, testSession, initialRuntime())
 		now := time.Now()
 		if _, err := journal.CommitMessage(MessageInput{
 			Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"hello"}`),
@@ -2666,7 +2704,7 @@ func TestAppendMessagePreservesTimestamp(t *testing.T) {
 func TestMessageCommitsUseStoreClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
-		journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+		journal := mustCreateMain(t, root, testSession, initialRuntime())
 		now := time.Now()
 		if _, err := journal.CommitMessage(MessageInput{
 			Role: llm.RoleUser, Msg: jsontext.Value(`{"role":"user","text":"hello"}`),
@@ -2706,70 +2744,6 @@ func TestMessageCommitsUseStoreClock(t *testing.T) {
 	})
 }
 
-func TestModelResolutionClearsCompactionOverride(t *testing.T) {
-	model := *llm.CodexGPT56Luna
-	model.URI = "http://model"
-	journals, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	baseline := testRuntimeBaseline()
-	baseline.Inference.Model.Compaction = 1
-	journal, err := journals.CreateMain(testSession, baseline)
-	if err != nil {
-		t.Fatalf("CreateMain: %v", err)
-	}
-	assertSetting := func(want *int) {
-		t.Helper()
-		reopened, err := journals.OpenMain(testSession)
-		if err != nil {
-			t.Fatalf("OpenMain: %v", err)
-		}
-		snapshot, err := reopened.SnapshotContext()
-		if err != nil {
-			t.Fatalf("SnapshotContext: %v", err)
-		}
-		if (snapshot.CompactionOverride == nil) != (want == nil) {
-			t.Errorf("has replayed compaction = %t, want %t", snapshot.CompactionOverride != nil, want != nil)
-		} else if want != nil && *snapshot.CompactionOverride != *want {
-			t.Errorf("replayed compaction = %d, want %d", *snapshot.CompactionOverride, *want)
-		}
-	}
-	assertSetting(nil)
-	if err := journal.AppendCompactionSetting(0); err != nil {
-		t.Fatalf("AppendCompactionSetting: %v", err)
-	}
-	assertSetting(new(0))
-	if err := journal.AppendModelResolved(model, "current prompt"); err != nil {
-		t.Fatalf("AppendModelResolved: %v", err)
-	}
-	assertSetting(nil)
-	if err := journal.AppendCompactionSetting(-1); err != nil {
-		t.Fatalf("AppendCompactionSetting: %v", err)
-	}
-	assertSetting(new(-1))
-}
-
-func TestCompactionSettingRequiresCount(t *testing.T) {
-	for _, test := range []struct {
-		name, record string
-	}{
-		{"Missing", `{"seq":2,"type":"compaction_setting"}`},
-		{"Null", `{"seq":2,"type":"compaction_setting","setting":null}`},
-		{"String", `{"seq":2,"type":"compaction_setting","setting":"0"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
-			if err := AppendFile(journal.Path(), []byte(test.record+"\n")); err != nil {
-				t.Fatalf("AppendFile: %v", err)
-			}
-			if _, err := journal.Replay(); !errors.Is(err, ErrInvalid) {
-				t.Errorf("Replay error = %v, want %v", err, ErrInvalid)
-			}
-		})
-	}
-}
-
 func TestClaudeDispatchRoundTrip(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -2802,7 +2776,7 @@ func TestClaudeDispatchRoundTrip(t *testing.T) {
 func testClaudeDispatchRoundTrip(t *testing.T, metadata *claude.Metadata) {
 	t.Helper()
 	root := t.TempDir()
-	mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	mustCreateMain(t, root, testSession, initialRuntime())
 	store, err := NewStore(root)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -3013,7 +2987,7 @@ func TestToolDurationRoundTrip(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			var journal *Journal
 			if scope == "Main" {
-				journal = mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
+				journal = mustCreateMain(t, t.TempDir(), testSession, initialRuntime())
 			} else {
 				_, journal = createDispatch(t)
 			}
@@ -3128,155 +3102,17 @@ func TestDispatchSelectionRoundTripAndResume(t *testing.T) {
 	}
 }
 
-func TestPromptPolicyReopen(t *testing.T) {
-	for _, policy := range []PromptPolicy{"", PromptLiteral} {
-		name := "Composed"
-		if policy == PromptLiteral {
-			name = "Literal"
-		}
-		t.Run(name, func(t *testing.T) {
-			s, err := NewStore(t.TempDir())
-			if err != nil {
-				t.Fatalf("NewStore: %v", err)
-			}
-			baseline := testRuntimeBaseline()
-			baseline.Inference.SystemPrompt = ""
-			baseline.PromptPolicy = policy
-			j, err := s.CreateMain(testSession, baseline)
-			if err != nil {
-				t.Fatalf("CreateMain: %v", err)
-			}
-			if err := j.AppendSystemPromptPolicy("", PromptLiteral); err != nil {
-				t.Fatalf("AppendSystemPromptPolicy: %v", err)
-			}
-			if _, err := j.CommitSystemPrompt("", "", ""); err != nil {
-				t.Fatalf("CommitSystemPrompt: %v", err)
-			}
-			if err := j.AppendModelResolved(baseline.Inference.Model, ""); err != nil {
-				t.Fatalf("AppendModelResolved: %v", err)
-			}
-			reopened, err := s.OpenMain(testSession)
-			if err != nil {
-				t.Fatalf("OpenMain: %v", err)
-			}
-			replay, err := reopened.Replay()
-			if err != nil {
-				t.Fatalf("Replay: %v", err)
-			}
-			if got, want := replay.Records[0].Baseline, &baseline; !reflect.DeepEqual(got, want) {
-				t.Errorf("baseline = %+v, want %+v", got, want)
-			}
-			for i, want := range []PromptPolicy{PromptLiteral, "", ""} {
-				r := replay.Records[i+1]
-				if got := r.PromptPolicy; got != want {
-					t.Errorf("record %d policy = %q, want %q", i+1, got, want)
-				}
-				if got, want := r.SystemPrompt, ""; got != want {
-					t.Errorf("record %d prompt = %q, want %q", i+1, got, want)
-				}
-				if got, want := bytes.Contains(r.Raw, []byte(`"prompt_policy"`)), i == 0; got != want {
-					t.Errorf("record %d has policy = %v, want %v", i+1, got, want)
-				}
-			}
-		})
-	}
-}
-
-func TestPromptFieldCodecs(t *testing.T) {
-	baseline := testRuntimeBaseline()
-	baseline.PromptPolicy = PromptLiteral
-	runtime := ForkRuntime{
-		Inference:    baseline.Inference,
-		PromptPolicy: PromptLiteral,
-		Speed:        llm.Fast,
-	}
-	for _, spec := range []struct {
-		name   string
-		record Record
-	}{
-		{"Baseline", Record{Type: RecordRuntimeBaseline, Baseline: &baseline}},
-		{"Fork", Record{Type: RecordForkRuntime, ForkRuntime: &runtime}},
-		{"Transition", Record{
-			Type:         RecordSystemPrompt,
-			SystemPrompt: "prompt",
-			PromptPolicy: PromptLiteral,
-		}},
-	} {
-		t.Run(spec.name, func(t *testing.T) {
-			fixture, err := encodeRecord(spec.record)
-			if err != nil {
-				t.Fatalf("encodeRecord: %v", err)
-			}
-			marker := []byte(`"prompt_policy":"literal"`)
-			if got, want := bytes.Count(fixture, marker), 1; got != want {
-				t.Fatalf("policy marker count = %d, want %d", got, want)
-			}
-			for _, value := range []string{`null`, `"composed"`, `"unknown"`, `7`, `false`, `""`, `"literal"`} {
-				line := bytes.Replace(fixture, marker, []byte(`"prompt_policy":`+value), 1)
-				record, err := decodeRecord(line)
-				if value == `""` || value == `"literal"` {
-					if err != nil {
-						t.Fatalf("decode policy %s: %v", value, err)
-					}
-					got := record.PromptPolicy
-					if record.Baseline != nil {
-						got = record.Baseline.PromptPolicy
-					}
-					if record.ForkRuntime != nil {
-						got = record.ForkRuntime.PromptPolicy
-					}
-					if want := PromptPolicy(strings.Trim(value, `"`)); got != want {
-						t.Errorf("decoded policy = %q, want %q", got, want)
-					}
-				} else if !errors.Is(err, ErrInvalid) {
-					t.Errorf("policy %s decode error = %v, want %v", value, err, ErrInvalid)
-				}
-			}
-		})
-	}
-	for _, typ := range []RecordType{RecordModelResolved, RecordSystemPrompt} {
-		for _, prompt := range []string{"", `,"system_prompt":null`, `,"system_prompt":7`} {
-			model, err := json.Marshal(baseline.Inference.Model)
-			if err != nil {
-				t.Fatalf("encode model: %v", err)
-			}
-			modelField := ""
-			if typ == RecordModelResolved {
-				modelField = `,"model":` + string(model)
-			}
-			line := []byte(`{"seq":2,"type":"` + string(typ) + `"` + modelField + prompt + `}`)
-			if _, err := decodeRecord(line); !errors.Is(err, ErrInvalid) {
-				t.Errorf("%s prompt %q decode error = %v, want %v", typ, prompt, err, ErrInvalid)
-			}
-		}
-	}
-}
-
 func TestPromptValidationBoundaries(t *testing.T) {
 	for _, prompt := range []string{"bad\x00prompt", "\xff"} {
 		settings := testInferenceSettings(prompt)
 		if err := settings.Validate(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("inference validation error = %v, want %v", err, ErrInvalid)
 		}
-		for _, typ := range []RecordType{RecordModelResolved, RecordSystemPrompt} {
-			if err := validateRecord(Record{
-				Type:         typ,
-				SystemPrompt: prompt,
-				Model:        &settings.Model,
-			}, ScopeMain); !errors.Is(err, ErrInvalid) {
-				t.Errorf("%s validation error = %v, want %v", typ, err, ErrInvalid)
-			}
-		}
 	}
 	for _, prompt := range []string{"", " \n"} {
 		var want error
 		if prompt == "" {
 			want = ErrInvalid
-		}
-		baseline := testRuntimeBaseline()
-		baseline.Curator.SystemPrompt = prompt
-		if err := validateRuntimeBaseline(&baseline); !errors.Is(err, want) {
-			t.Errorf("curator validation error = %v, want %v", err, want)
 		}
 		dispatch := testDispatchBaseline(t, testSession)
 		dispatch.Inference.SystemPrompt = prompt
@@ -3288,65 +3124,134 @@ func TestPromptValidationBoundaries(t *testing.T) {
 			t.Errorf("compaction end validation error = %v, want %v", err, want)
 		}
 	}
-	baseline := testRuntimeBaseline()
-	baseline.PromptPolicy = "invalid"
-	if err := validateRuntimeBaseline(&baseline); !errors.Is(err, ErrInvalid) {
-		t.Errorf("baseline policy validation error = %v, want %v", err, ErrInvalid)
-	}
-	for _, r := range []Record{
-		{Type: RecordSystemPrompt, PromptPolicy: "invalid"},
-		{
-			Type:         RecordModelResolved,
-			Model:        &baseline.Inference.Model,
-			PromptPolicy: PromptLiteral,
-		},
-		{Type: RecordForkRuntime, ForkRuntime: &ForkRuntime{Inference: baseline.Inference, PromptPolicy: "invalid"}},
-	} {
-		if err := validateRecord(r, ScopeMain); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s policy validation error = %v, want %v", r.Type, err, ErrInvalid)
-		}
+}
+
+func testRuntime() *Runtime {
+	return &Runtime{
+		Inference:          testInferenceSettings("edited prompt"),
+		SystemProfile:      "code-review.md",
+		PromptPolicy:       PromptCaptured,
+		Speed:              llm.Fast,
+		SpeedRecursive:     true,
+		CompactionOverride: new(0),
 	}
 }
 
-func TestPromptDecodersRejectInvalidUTF8(t *testing.T) {
-	settings, err := json.Marshal(testInferenceSettings("placeholder"))
+func TestRuntimeRecordCodec(t *testing.T) {
+	want := Record{
+		Seq:          2,
+		Type:         RecordRuntime,
+		Runtime:      testRuntime(),
+		Announcement: "notice",
+	}
+	line, err := encodeRecord(want)
 	if err != nil {
-		t.Fatalf("marshal inference: %v", err)
+		t.Fatalf("encodeRecord: %v", err)
 	}
-	settings = bytes.ReplaceAll(settings, []byte("placeholder"), []byte{0xff})
-	var inference InferenceSettings
-	if err := strictDecode(settings, &inference); !errors.Is(err, ErrInvalid) {
-		t.Errorf("inference decode error = %v, want %v", err, ErrInvalid)
+	got, err := decodeRecord(line)
+	if err != nil {
+		t.Fatalf("decodeRecord: %v", err)
 	}
-	baseline := testRuntimeBaseline()
-	for _, typ := range []RecordType{RecordSystemPrompt, RecordModelResolved} {
-		line, err := encodeRecord(Record{
-			Seq:          2,
-			Type:         typ,
-			SystemPrompt: "placeholder",
-			Model:        &baseline.Inference.Model,
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("decoded record = %+v, want %+v", got, want)
+	}
+	for _, test := range []struct {
+		name     string
+		old, new string
+	}{
+		{"MissingRuntime", `"runtime":`, `"other":`},
+		{"MissingInference", `"inference":`, `"other":`},
+		{"MissingSpeed", `"speed":1`, `"speed":null`},
+		{"UnknownSpeed", `"speed":1`, `"speed":99`},
+		{"NullPrompt", `"system_prompt":"edited prompt"`, `"system_prompt":null`},
+		{"InvalidPrompt", `edited prompt`, "\xff"},
+		{"NullProfile", `"system_profile":"code-review.md"`, `"system_profile":null`},
+		{"NullPolicy", `"prompt_policy":"captured"`, `"prompt_policy":null`},
+		{"UnknownPolicy", `"prompt_policy":"captured"`, `"prompt_policy":"composed"`},
+		{"NullCompaction", `"compaction":0`, `"compaction":null`},
+		{"NullAnnouncement", `"announcement":"notice"`, `"announcement":null`},
+		{"NonStringAnnouncement", `"announcement":"notice"`, `"announcement":{"text":"notice"}`},
+		{"InvalidAnnouncement", `"notice"`, "\"\xff\""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, want := bytes.Count(line, []byte(test.old)), 1; got != want {
+				t.Fatalf("fixture count of %s = %d, want %d", test.old, got, want)
+			}
+			invalid := bytes.Replace(line, []byte(test.old), []byte(test.new), 1)
+			if _, err := decodeRecord(invalid); !errors.Is(err, ErrInvalid) && !errors.Is(err, llm.ErrInvalidSpeedMode) {
+				t.Errorf("decodeRecord error = %v, want %v", err, ErrInvalid)
+			}
 		})
-		if err != nil {
-			t.Fatalf("encodeRecord: %v", err)
-		}
-		line = bytes.ReplaceAll(line, []byte("placeholder"), []byte{0xff})
-		if _, err := decodeRecord(line); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s decode error = %v, want %v", typ, err, ErrInvalid)
-		}
 	}
 }
 
-func TestSystemPromptAnnouncementProjection(t *testing.T) {
+func TestReplayRuntimeFollowsActiveHistory(t *testing.T) {
 	root := t.TempDir()
-	journal := mustCreateMain(t, root, testSession, testRuntimeBaseline())
+	baseline := initialRuntime()
+	journal := mustCreateMain(t, root, testSession, baseline)
+	active := func() *Runtime {
+		t.Helper()
+		reopened, err := Open(root, testSession)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		replay, err := reopened.Replay()
+		if err != nil {
+			t.Fatalf("Replay: %v", err)
+		}
+		return replay.Runtime
+	}
+	abandoned := testRuntime()
+	if _, err := journal.CommitRuntime(abandoned, ""); err != nil {
+		t.Fatalf("CommitRuntime: %v", err)
+	}
+	if got, want := active(), abandoned; !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime after change = %+v, want %+v", got, want)
+	}
+	if err := journal.Rewind(1); err != nil {
+		t.Fatalf("Rewind before change: %v", err)
+	}
+	if got, want := active(), &baseline; !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime rewound before change = %+v, want %+v", got, want)
+	}
+	kept := testRuntime()
+	kept.Inference.Effort = llm.EffortLow
+	if _, err := journal.CommitRuntime(kept, ""); err != nil {
+		t.Fatalf("CommitRuntime after rewind: %v", err)
+	}
+	if _, err := journal.CommitMessage(testSeed("later work")); err != nil {
+		t.Fatalf("CommitMessage: %v", err)
+	}
+	if err := journal.Rewind(4); err != nil {
+		t.Fatalf("Rewind through change: %v", err)
+	}
+	if got, want := active(), kept; !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime rewound through change = %+v, want %+v", got, want)
+	}
+	bad := testRuntime()
+	bad.Speed = llm.SpeedMode(99)
+	if _, err := journal.CommitRuntime(bad, ""); !errors.Is(err, llm.ErrInvalidSpeedMode) {
+		t.Errorf("CommitRuntime invalid speed error = %v, want %v", err, llm.ErrInvalidSpeedMode)
+	}
+	if got, want := active(), kept; !reflect.DeepEqual(got, want) {
+		t.Errorf("runtime after rejected change = %+v, want %+v", got, want)
+	}
+}
+
+func TestRuntimeAnnouncementProjection(t *testing.T) {
+	root := t.TempDir()
+	journal := mustCreateMain(t, root, testSession, initialRuntime())
 	notice := llm.Message{Role: llm.RoleSystem, Text: llm.YahHarness("Socratic mode is now active for subsequent replies.")}
 	raw, err := json.Marshal(notice)
 	if err != nil {
 		t.Fatalf("marshal announcement: %v", err)
 	}
-	committed, err := journal.CommitSystemPrompt("questioning prompt", "socratic", notice.Text)
+	if _, err := journal.CommitRuntime(testRuntime(), string([]byte{0xff})); !errors.Is(err, ErrInvalid) {
+		t.Errorf("CommitRuntime invalid announcement error = %v, want %v", err, ErrInvalid)
+	}
+	committed, err := journal.CommitRuntime(testRuntime(), notice.Text)
 	if err != nil {
-		t.Fatalf("CommitSystemPrompt: %v", err)
+		t.Fatalf("CommitRuntime: %v", err)
 	}
 	wantSuffix := []MessageRecord{{
 		Seq:     2,
@@ -3357,22 +3262,12 @@ func TestSystemPromptAnnouncementProjection(t *testing.T) {
 	if got, want := committed.Projection.Suffix, wantSuffix; !reflect.DeepEqual(got, want) {
 		t.Errorf("committed suffix = %#v, want %#v", got, want)
 	}
-	if _, err := journal.CommitSystemPrompt("edited prompt", "socratic", ""); err != nil {
-		t.Fatalf("CommitSystemPrompt: %v", err)
-	}
-	replay, err := journal.Replay()
+	silent, err := journal.CommitRuntime(testRuntime(), "")
 	if err != nil {
-		t.Fatalf("Replay: %v", err)
+		t.Fatalf("CommitRuntime without announcement: %v", err)
 	}
-	if got, want := len(replay.Records), 3; got != want {
-		t.Fatalf("record count = %d, want %d", got, want)
-	}
-	transition := replay.Records[1]
-	if transition.Type != RecordSystemPrompt || transition.SystemPrompt != "questioning prompt" || transition.SystemProfile != "socratic" || transition.Announcement != notice.Text {
-		t.Errorf("transition = %+v, want prompt, profile name and exact announcement in one record", transition)
-	}
-	if got, want := replay.Records[2].Announcement, ""; got != want {
-		t.Errorf("ordinary edit announcement = %q, want %q", got, want)
+	if got, want := silent.Projection.Suffix, wantSuffix; !reflect.DeepEqual(got, want) {
+		t.Errorf("suffix after silent change = %#v, want %#v", got, want)
 	}
 	started, err := journal.BeginContextCompaction(2)
 	if err != nil {
@@ -3399,7 +3294,7 @@ func TestSystemPromptAnnouncementProjection(t *testing.T) {
 	if got, want := snapshot.Projection, ended.Projection; !reflect.DeepEqual(got, want) {
 		t.Errorf("reopened projection = %#v, want %#v", got, want)
 	}
-	replay, err = reopened.Replay()
+	replay, err := reopened.Replay()
 	if err != nil {
 		t.Fatalf("reopened Replay: %v", err)
 	}
@@ -3408,106 +3303,6 @@ func TestSystemPromptAnnouncementProjection(t *testing.T) {
 	}
 	if got, want := replay.Messages[0].Message, notice; !reflect.DeepEqual(got, want) {
 		t.Errorf("historical announcement = %#v, want %#v", got, want)
-	}
-}
-
-func TestSystemPromptAnnouncementCodec(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		raw  string
-	}{
-		{"Null", `null`},
-		{"NonString", `{"role":"system","text":"notice"}`},
-		{"InvalidUTF8", "\"" + string([]byte{0xff}) + "\""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			line := []byte(`{"seq":2,"type":"system_prompt","system_prompt":"prompt","system_profile":"socratic","announcement":` + test.raw + `}`)
-			if _, err := decodeRecord(line); !errors.Is(err, ErrInvalid) {
-				t.Errorf("decodeRecord error = %v, want %v", err, ErrInvalid)
-			}
-		})
-	}
-	journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
-	if _, err := journal.CommitSystemPrompt("prompt", "socratic", string([]byte{0xff})); !errors.Is(err, ErrInvalid) {
-		t.Errorf("CommitSystemPrompt error = %v, want %v", err, ErrInvalid)
-	}
-	records, err := journal.Records()
-	if err != nil {
-		t.Fatalf("Records: %v", err)
-	}
-	if got, want := len(records), 1; got != want {
-		t.Errorf("records after rejected announcement = %d, want %d", got, want)
-	}
-}
-
-func TestForkAnnouncementProjection(t *testing.T) {
-	journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
-	notice := llm.Message{Role: llm.RoleSystem, Text: llm.YahHarness("This session is a fork.")}
-	runtime := ForkRuntime{Inference: testInferenceSettings("system"), Announcement: notice.Text}
-	if err := journal.Append(Record{Type: RecordForkRuntime, ForkRuntime: &runtime}); err != nil {
-		t.Fatalf("Append fork: %v", err)
-	}
-	raw, err := json.Marshal(notice)
-	if err != nil {
-		t.Fatalf("marshal notice: %v", err)
-	}
-	wantSuffix := []MessageRecord{{
-		Seq:     2,
-		Role:    llm.RoleSystem,
-		Msg:     raw,
-		Message: notice,
-	}}
-	started, err := journal.BeginContextCompaction(2)
-	if err != nil {
-		t.Fatalf("BeginContextCompaction: %v", err)
-	}
-	if got, want := started.Projection.Suffix, wantSuffix; !reflect.DeepEqual(got, want) {
-		t.Errorf("curator suffix = %#v, want %#v", got, want)
-	}
-	ended, err := journal.EndContextCompaction(started.StartSeq, testInferenceSettings("curator"), testSeed("seed"))
-	if err != nil {
-		t.Fatalf("EndContextCompaction: %v", err)
-	}
-	if got, want := suffixTexts(ended), []string{"seed"}; !slices.Equal(got, want) {
-		t.Errorf("compacted suffix = %q, want %q", got, want)
-	}
-}
-
-func TestForkAnnouncementCodec(t *testing.T) {
-	runtime := ForkRuntime{Inference: testInferenceSettings("system"), Announcement: "notice"}
-	line, err := encodeRecord(Record{
-		Seq:         2,
-		Type:        RecordForkRuntime,
-		ForkRuntime: &runtime,
-	})
-	if err != nil {
-		t.Fatalf("encodeRecord: %v", err)
-	}
-	decoded, err := decodeRecord(line)
-	if err != nil {
-		t.Fatalf("decodeRecord: %v", err)
-	}
-	if got, want := decoded.ForkRuntime, &runtime; !reflect.DeepEqual(got, want) {
-		t.Errorf("decoded runtime = %#v, want %#v", got, want)
-	}
-	for _, test := range []struct {
-		name string
-		raw  string
-	}{
-		{"Null", `null`},
-		{"NonString", `{"text":"notice"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			invalid := bytes.Replace(line, []byte(`"announcement":"notice"`), []byte(`"announcement":`+test.raw), 1)
-			if _, err := decodeRecord(invalid); !errors.Is(err, ErrInvalid) {
-				t.Errorf("decodeRecord error = %v, want %v", err, ErrInvalid)
-			}
-		})
-	}
-	journal := mustCreateMain(t, t.TempDir(), testSession, testRuntimeBaseline())
-	runtime.Announcement = string([]byte{0xff})
-	if err := journal.Append(Record{Type: RecordForkRuntime, ForkRuntime: &runtime}); !errors.Is(err, ErrInvalid) {
-		t.Errorf("Append invalid announcement error = %v, want %v", err, ErrInvalid)
 	}
 }
 

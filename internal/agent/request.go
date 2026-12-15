@@ -178,8 +178,9 @@ type cancelingRequest struct {
 }
 
 type startBashRequest struct {
-	response chan error
-	call     toolCall
+	attachment *bashAttachment
+	response   chan error
+	call       toolCall
 }
 
 type taskTailRequest struct {

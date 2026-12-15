@@ -4,15 +4,14 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/types"
-	"strings"
-	"unicode"
+	"regexp"
 
 	"golang.org/x/tools/go/analysis"
 	"patel.codes/llm/internal/vet"
 )
 
-// Analyzer flags expected/should wording
-// in testing formatted failures.
+var assertion = regexp.MustCompile(`(?i)\bshould\b|(?:^|[,:;.!?]|\bbut)\s*expected\b`)
+
 var Analyzer = &analysis.Analyzer{
 	Name: "gotwant",
 	Doc:  "use got/want formats for testing assertions",
@@ -40,13 +39,8 @@ func run(pass *analysis.Pass) (any, error) {
 			if value == nil || value.Kind() != constant.String {
 				return true
 			}
-			for _, word := range strings.FieldsFunc(strings.ToLower(constant.StringVal(value)), func(r rune) bool {
-				return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
-			}) {
-				if word == "expected" || word == "should" {
-					pass.Reportf(call.Pos(), "use got/want formats for testing assertions")
-					break
-				}
+			if assertion.MatchString(constant.StringVal(value)) {
+				pass.Reportf(call.Pos(), "use got/want formats for testing assertions")
 			}
 			return true
 		})

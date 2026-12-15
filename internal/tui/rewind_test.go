@@ -2,275 +2,300 @@ package tui
 
 import (
 	"encoding/json/jsontext"
-	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"testing/synctest"
 
-	"github.com/google/uuid"
-	"patel.codes/llm/internal/security"
-
-	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/google/uuid"
 
+	"patel.codes/llm/internal/agent"
 	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/store"
 )
 
-func userMsg(text string) jsontext.Value {
-	b, _ := json.Marshal(llm.UserMessage(text))
-	return b
-}
-
-func asstMsg(text string) jsontext.Value {
-	b, _ := json.Marshal(llm.Message{Role: llm.RoleAssistant, Text: text})
-	return b
-}
-
-func toolMsg(text string) jsontext.Value {
-	b, _ := json.Marshal(llm.ToolMessage("", text))
-	return b
-}
-
-func newRewindModel(t *testing.T) model {
+// newRewindJournal writes records 1-9: the baseline, a user
+// message, a two-call tool round (3-5), a notice, a setting,
+// and a user/assistant exchange.
+func newRewindJournal(t *testing.T) (string, *store.Journal) {
 	t.Helper()
-	rep := &store.Replay{
-		Records: []store.Record{
-			{Seq: 1, Type: store.RecordRuntimeBaseline},
-			{
-				Seq:  2,
-				Type: store.RecordMessage,
-				Role: "user",
-				Msg:  userMsg("first question"),
-			},
-			{
-				Seq:  3,
-				Type: store.RecordMessage,
-				Role: "assistant",
-				Msg:  asstMsg("first answer"),
-			},
-			{
-				Seq:  4,
-				Type: store.RecordMessage,
-				Role: "tool",
-				Msg:  toolMsg("tool noise"),
-			},
-			{
-				Seq:  5,
-				Type: store.RecordMessage,
-				Role: "user",
-				Msg:  userMsg("second question"),
-			},
-			{
-				Seq:  6,
-				Type: store.RecordMessage,
-				Role: "assistant",
-				Msg:  asstMsg("second answer"),
-			},
-		},
-		UserRows: []store.UserRow{
-			{Seq: 2, Boundary: 1},
-			{Seq: 5, Boundary: 3},
-		},
-		RewindCuts: []uint64{1, 2, 3, 5, 6},
+	session := uuid.NewString()
+	disk, err := store.NewStore(filepath.Join(security.Root, "sessions"))
+	if err != nil {
+		t.Fatalf("store.NewStore: %v", err)
 	}
-	ta := textarea.New()
-	ta.SetWidth(80)
-	ta.Focus()
-	return model{
-		session:    writeReplayFixture(t, rep),
-		input:      ta,
-		historyIdx: -1,
-		scrollback: &[]string{},
-		registry:   newRegistry(),
-		panelFocus: -1,
-		width:      80,
-		loader:     diskLoader{},
+	journal, err := disk.CreateMain(session, *testRuntime(nil))
+	if err != nil {
+		t.Fatalf("CreateMain: %v", err)
 	}
-}
-
-func openRewind(t *testing.T, m model) model {
-	t.Helper()
-	m.input.SetValue("/rewind")
-	next, cmd := m.submit()
-	m = next.(model)
-	if cmd == nil {
-		t.Fatalf("rewind load command is nil")
-	}
-	for _, msg := range collectMsgs(t, cmd) {
-		if _, ok := msg.(rewindLoadedMsg); ok {
-			m, _ = updateModel(m, msg)
+	commit := func(role llm.Role, text string) {
+		t.Helper()
+		if _, err := journal.CommitMessage(store.MessageInput{Role: role, Msg: jsontext.Value(fmt.Sprintf(`{"role":%q,"text":%q}`, role, text))}); err != nil {
+			t.Fatalf("CommitMessage: %v", err)
 		}
+	}
+	commit(llm.RoleUser, "first question")
+	if _, err := journal.CommitAssistantToolUnit(
+		store.MessageInput{Role: llm.RoleAssistant, Msg: jsontext.Value(`{"role":"assistant","tool_calls":[{"ID":"a","ItemID":"","Name":"tool_read","Input":{}},{"ID":"b","ItemID":"","Name":"tool_read","Input":{}}]}`)},
+		store.MessageInput{Role: llm.RoleTool, Msg: jsontext.Value(`{"role":"tool","tool_id":"a","text":"A"}`)},
+		store.MessageInput{Role: llm.RoleTool, Msg: jsontext.Value(`{"role":"tool","tool_id":"b","text":"B"}`)},
+	); err != nil {
+		t.Fatalf("CommitAssistantToolUnit: %v", err)
+	}
+	if err := journal.AppendDiagnostic(NoticeDiagnostic, jsontext.Value(`{"kind":"error","text":"Request blocked."}`)); err != nil {
+		t.Fatalf("AppendDiagnostic: %v", err)
+	}
+	if _, err := journal.CommitRuntime(testRuntime(nil), ""); err != nil {
+		t.Fatalf("CommitRuntime: %v", err)
+	}
+	commit(llm.RoleUser, "second question")
+	commit(llm.RoleAssistant, "second answer")
+	return session, journal
+}
+
+func openRewindPicker(t *testing.T, m model) model {
+	t.Helper()
+	load := m.handleSlash("/rewind")
+	m, _ = updateModel(m, load())
+	if m.overlay != overlayRewind {
+		t.Fatalf("overlay = %v, want overlayRewind", m.overlay)
 	}
 	return m
 }
 
-func TestRewindEntersAndNavigates(t *testing.T) {
-	m := newRewindModel(t)
-
-	m = openRewind(t, m)
-	if m.overlay != overlayRewind {
-		t.Fatalf("overlay got %v, want overlayRewind", m.overlay)
+func TestRewindPickerRows(t *testing.T) {
+	session, _ := newRewindJournal(t)
+	m := newOwnedTestModel(t, nil, nil, session, "", Params{})
+	m = openRewindPicker(t, m)
+	if got, want := m.rw.cursor, 6; got != want {
+		t.Errorf("cursor = %d, want %d (latest selectable row)", got, want)
 	}
-	if len(m.rw.items) != 4 {
-		t.Fatalf("rewindItems got %d, want 4 (tool and baseline hidden)", len(m.rw.items))
+	if view, want := m.rewindView(), "  3–5  tool_read +1  {}\n  6    error         Request blocked."; !strings.Contains(view, want) {
+		t.Errorf("view = %q, want aligned rows %q", view, want)
 	}
-	if m.rw.cursor != 2 {
-		t.Fatalf("cursor got %d, want 2 (newest user row)", m.rw.cursor)
+	for range 6 {
+		m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
 	}
-
-	m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
-	if m.rw.cursor != 1 {
-		t.Fatalf("cursor after up got %d, want 1", m.rw.cursor)
-	}
-	m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyDown})
-	if m.rw.cursor != 2 {
-		t.Errorf("cursor after down got %d, want 2", m.rw.cursor)
-	}
-}
-
-func TestRewindEnterOnUserRowProducesForkRequest(t *testing.T) {
-	m := newRewindModel(t)
-	s := newTestSession(t)
-	s.lifecycle.ready.Store(true)
-	m.lifecycle = &s.lifecycle
-
-	m = openRewind(t, m)
 	m, cmd := updateModel(m, tea.KeyMsg{Type: tea.KeyEnter})
-
-	if m.overlay == overlayRewind {
-		t.Fatalf("overlay still open after enter on user row")
+	if cmd != nil || m.overlay != overlayRewind {
+		t.Errorf("enter on the baseline: cmd = %v, overlay = %v, want no command and an open picker", cmd != nil, m.overlay)
 	}
-	if m.forkReq == nil {
-		t.Fatalf("forkReq is nil, want a ForkRequest")
-	}
-	if got, want := m.forkReq.SourceSession, m.session; got != want {
-		t.Errorf("forkReq.SourceSession got %q, want %q", got, want)
-	}
-	if got, want := m.forkReq.ThroughSeq, uint64(4); got != want {
-		t.Errorf("forkReq.ThroughSeq got %d, want %d", got, want)
-	}
-	if cmd == nil {
-		t.Errorf("cmd is nil, want tea.Quit")
-	}
-	if got, want := isAdmissionClosed(s), true; got != want {
-		t.Errorf("admission closed = %t, want %t", got, want)
-	}
-	if s.lifecycle.ready.Load() {
-		t.Errorf("ready = true, want false")
-	}
-}
-
-func TestRewindEnterOnAgentRowNoOp(t *testing.T) {
-	m := newRewindModel(t)
-
-	m = openRewind(t, m)
-	m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
-	if m.rw.items[m.rw.cursor].enterable {
-		t.Fatalf("row at cursor %d enterable = true, want false (assistant row)", m.rw.cursor)
-	}
-	m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyEnter})
-
-	if m.overlay != overlayRewind {
-		t.Fatalf("overlay closed after enter on agent row, want no-op")
-	}
-	if m.forkReq != nil {
-		t.Errorf("forkReq is non-nil, want nil (agent row does not fork)")
-	}
-}
-
-func TestRewindEscClosesWithoutForkRequest(t *testing.T) {
-	m := newRewindModel(t)
-
-	m = openRewind(t, m)
 	m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyEsc})
-
-	if m.overlay == overlayRewind {
-		t.Fatalf("overlay still open after esc")
+	if m.overlay != overlayNone || m.rewind != nil {
+		t.Errorf("after esc: overlay = %v, rewind = %+v, want closed without rewind", m.overlay, m.rewind)
 	}
-	if m.forkReq != nil {
-		t.Errorf("forkReq is non-nil, want nil (esc must not fork)")
+}
+
+func TestRewindPickerAndNumericParity(t *testing.T) {
+	for _, path := range []string{"Picker", "Numeric"} {
+		t.Run(path, func(t *testing.T) {
+			session, journal := newRewindJournal(t)
+			a := newTestAgent(t, &agent.Params{SessionID: session, Persister: journal})
+			m := newOwnedTestModel(t, a, nil, session, "", Params{})
+			var cmd tea.Cmd
+			if path == "Picker" {
+				m = openRewindPicker(t, m)
+				for range 4 {
+					m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
+				}
+				if got := m.rw.rows[m.rw.cursor]; got.before != 3 {
+					t.Fatalf("cursor row = %+v, want the tool round 3-5", got)
+				}
+				m, cmd = updateModel(m, tea.KeyMsg{Type: tea.KeyEnter})
+			} else {
+				load := m.handleSlash("/rewind 3")
+				m, cmd = updateModel(m, load())
+			}
+			m, cmd = updateModel(m, cmd())
+			if got, want := m.rewind, (&Rewind{Through: 2, Prefill: "second question"}); m.rewind == nil || *got != *want {
+				t.Fatalf("rewind = %+v, want %+v", got, want)
+			}
+			select {
+			case <-m.lifecycle.admission:
+				t.Errorf("admission closed before the rewind notice printed, want closed after")
+			default:
+			}
+			output := outputText(captureCommand(t, cmd))
+			if !strings.Contains(output, "external effects were not undone") {
+				t.Errorf("output = %q, want the external effects warning", output)
+			}
+			select {
+			case <-m.lifecycle.admission:
+			default:
+				t.Errorf("admission open after rewind, want closed for reopen")
+			}
+			<-a.Done()
+			replay, err := journal.Replay()
+			if err != nil {
+				t.Fatalf("Replay: %v", err)
+			}
+			var messages []uint64
+			for _, message := range replay.Messages {
+				messages = append(messages, message.Seq)
+			}
+			if want := []uint64{2}; !slices.Equal(messages, want) {
+				t.Errorf("active messages = %v, want %v", messages, want)
+			}
+		})
+	}
+}
+
+func TestRewindDiscardsSelectedEntry(t *testing.T) {
+	for _, tt := range []struct {
+		command string
+		want    Rewind
+	}{
+		{"/rewind 2", Rewind{Through: 1, Prefill: "first question"}},
+		{"/rewind 9", Rewind{Through: 8}},
+	} {
+		session, journal := newRewindJournal(t)
+		a := newTestAgent(t, &agent.Params{SessionID: session, Persister: journal})
+		m := newOwnedTestModel(t, a, nil, session, "", Params{})
+		load := m.handleSlash(tt.command)
+		m, cmd := updateModel(m, load())
+		m, cmd = updateModel(m, cmd())
+		if m.rewind == nil || *m.rewind != tt.want {
+			t.Fatalf("%s = %+v, want %+v", tt.command, m.rewind, tt.want)
+		}
+		captureCommand(t, cmd)
+	}
+}
+
+func TestRewindNumericRejectsWithoutChange(t *testing.T) {
+	session, journal := newRewindJournal(t)
+	a := newTestAgent(t, &agent.Params{SessionID: session, Persister: journal})
+	m := newOwnedTestModel(t, a, nil, session, "", Params{})
+	before, err := os.ReadFile(journal.Path())
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	for _, tt := range []struct {
+		command string
+		want    string
+	}{
+		{"/rewind 4", "nearest are 3 and 6"},
+		{"/rewind 1", "first selectable entry is 2"},
+		{"/rewind 99", "last selectable entry is 9"},
+		{"/rewind 0", rewindUsage},
+		{"/rewind 2 3", rewindUsage},
+	} {
+		var output strings.Builder
+		cmd := m.handleSlash(tt.command)
+		for cmd != nil {
+			r := runNativeCommand(t.Context(), cmd)
+			output.WriteString(r.output)
+			cmd = nil
+			for _, msg := range r.messages(t) {
+				if loaded, ok := msg.(rewindLoadedMsg); ok {
+					m, cmd = updateModel(m, loaded)
+				}
+			}
+		}
+		if got := outputText(output.String()); !strings.Contains(got, tt.want) {
+			t.Errorf("%s output = %q, want containing %q", tt.command, got, tt.want)
+		}
+		if m.rewinding || m.rewind != nil {
+			t.Errorf("%s rewind = %+v, want nil", tt.command, m.rewind)
+		}
+	}
+	after, err := os.ReadFile(journal.Path())
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	if !slices.Equal(after, before) {
+		t.Errorf("rejected rewinds changed the journal")
+	}
+}
+
+func TestRewindReservesSubmission(t *testing.T) {
+	session, journal := newRewindJournal(t)
+	a := newTestAgent(t, &agent.Params{SessionID: session, Persister: journal})
+	m := newOwnedTestModel(t, a, nil, session, "", Params{})
+	const draft = "first line\nsecond line"
+	m.handlePaste(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune(draft),
+		Paste: true,
+	})
+	cmd := m.handleSlash("/rewind 3")
+	check := func() {
+		t.Helper()
+		ack := make(chan SubmitKind, 1)
+		next, send := updateModel(m, submitMsg{
+			submission: submission{source: submitBrowser, text: "another question"},
+			ack:        ack,
+			state:      new(atomic.Uint32),
+		})
+		if got := <-ack; got != SubmitModalBusy || send != nil {
+			t.Fatalf("submit during rewind = %v, want modal busy", got)
+		}
+		_, send, got := next.reduceSubmission(submission{source: submitTerminal, text: next.input.Value()})
+		if got != SubmitModalBusy || send != nil {
+			t.Fatalf("terminal submit during rewind = %v, want modal busy", got)
+		}
+	}
+	check()
+	m, cmd = updateModel(m, cmd())
+	result := cmd()
+	check()
+	m, cmd = updateModel(m, result)
+	check()
+	if m.rewind == nil || m.rewind.Prefill != draft {
+		t.Fatalf("rewind = %+v, want expanded paste", m.rewind)
+	}
+	captureCommand(t, cmd)
+}
+
+func TestRewindBusyKeepsSession(t *testing.T) {
+	session, journal := newRewindJournal(t)
+	a := newTestAgent(t, &agent.Params{SessionID: session, Persister: journal})
+	m := newOwnedTestModel(t, a, nil, session, "", Params{})
+	m.lifecycle.setQueued(true)
+	m, cmd := updateModel(m, m.handleSlash("/rewind 3")())
+	msg, ok := cmd().(rewoundMsg)
+	if !ok || !errors.Is(msg.err, agent.ErrAdmissionBusy) {
+		t.Fatalf("rewind with a queued turn = %+v, want %v", msg, agent.ErrAdmissionBusy)
+	}
+	m, _ = updateModel(m, msg)
+	if m.rewinding || m.rewind != nil {
+		t.Errorf("rewinding = %v, rewind = %+v, want neither", m.rewinding, m.rewind)
+	}
+	select {
+	case <-m.lifecycle.admission:
+		t.Errorf("admission closed after a rejected rewind, want open")
+	default:
 	}
 }
 
 func TestRewindWindowFollowsCursor(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		records := []store.Record{{Seq: 1, Type: store.RecordRuntimeBaseline}}
-		var (
-			userRows   []store.UserRow
-			boundaries []uint64
-		)
-		boundaries = append(boundaries, 1)
-		for i := range 20 {
-			q := "question " + string(rune('A'+i))
-			ans := "answer " + string(rune('A'+i))
-			uSeq := uint64(2 + i*2)
-			aSeq := uSeq + 1
-			records = append(
-				records,
-				store.Record{
-					Seq:  uSeq,
-					Type: store.RecordMessage,
-					Role: "user",
-					Msg:  userMsg(q),
-				},
-				store.Record{
-					Seq:  aSeq,
-					Type: store.RecordMessage,
-					Role: "assistant",
-					Msg:  asstMsg(ans),
-				},
-			)
-			boundary := uint64(1)
-			if i > 0 {
-				boundary = uint64(2 + (i-1)*2 + 1)
-			}
-			userRows = append(userRows, store.UserRow{Seq: uSeq, Boundary: boundary})
-			boundaries = append(boundaries, uSeq, aSeq)
+	session, journal := newRewindJournal(t)
+	for i := range 10 {
+		if _, err := journal.CommitMessage(store.MessageInput{Role: llm.RoleUser, Msg: jsontext.Value(fmt.Sprintf(`{"role":"user","text":"m%d"}`, i))}); err != nil {
+			t.Fatalf("CommitMessage: %v", err)
 		}
-		rep := &store.Replay{
-			Records:    records,
-			UserRows:   userRows,
-			RewindCuts: boundaries,
-		}
-		ta := textarea.New()
-		ta.SetWidth(80)
-		ta.Focus()
-		m := model{
-			session:    writeReplayFixture(t, rep),
-			input:      ta,
-			historyIdx: -1,
-			scrollback: &[]string{},
-			registry:   newRegistry(),
-			panelFocus: -1,
-			width:      80,
-			height:     40,
-			loader:     diskLoader{},
-		}
-
-		m = openRewind(t, m)
-		if m.overlay != overlayRewind {
-			t.Fatalf("overlay not active")
-		}
-		if len(m.rw.items) != 40 {
-			t.Fatalf("items got %d, want 40 (20 user + 20 assistant)", len(m.rw.items))
-		}
-
-		for range 50 {
-			m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
-		}
-		if m.rw.cursor != 0 {
-			t.Fatalf("cursor got %d after 50 UPs, want 0 (clamped)", m.rw.cursor)
-		}
-
-		view := m.rewindView()
-		if !strings.Contains(view, "> ") {
-			t.Fatalf("cursor row marker missing from view after scrolling to top:\n%s", view)
-		}
-	})
+	}
+	m := newOwnedTestModel(t, nil, nil, session, "", Params{})
+	m = openRewindPicker(t, m)
+	if view := m.rewindView(); strings.Contains(view, "> 1 ") {
+		t.Fatalf("view = %q, want the first row scrolled out", view)
+	}
+	for range 20 {
+		m, _ = updateModel(m, tea.KeyMsg{Type: tea.KeyUp})
+	}
+	if got, want := m.rw.cursor, 0; got != want {
+		t.Fatalf("cursor = %d after 20 ups, want %d", got, want)
+	}
+	if view := m.rewindView(); !strings.Contains(view, "> 1 ") {
+		t.Errorf("view = %q, want the cursor on the first row", view)
+	}
 }
 
 func TestUpWhileBusyRestoresQueuedMessages(t *testing.T) {
@@ -333,157 +358,8 @@ func TestUpWhileBusyEmptyQueueRecallsHistory(t *testing.T) {
 	}
 }
 
-func TestRewindWhileBusyProducesForkRequest(t *testing.T) {
-	m := newRewindModel(t)
-	m.busy = true
-	m.queuedMessages = queuedItems("first", "second", "third")
-
-	got := openRewind(t, m)
-
-	if got.overlay != overlayRewind {
-		t.Fatalf("overlay got %v, want overlayRewind", got.overlay)
-	}
-	if got, want := len(got.queuedMessages), 3; got != want {
-		t.Errorf("queuedMessages length = %d, want %d", got, want)
-	}
-	if !got.busy {
-		t.Error("busy = false, want true until session shutdown")
-	}
-
-	got, cmd := updateModel(got, tea.KeyMsg{Type: tea.KeyEnter})
-	if got.forkReq == nil {
-		t.Fatalf("forkReq is nil, want a ForkRequest")
-	}
-	if got, want := got.forkReq.ThroughSeq, uint64(4); got != want {
-		t.Errorf("forkReq.ThroughSeq = %d, want %d", got, want)
-	}
-	if cmd == nil {
-		t.Errorf("cmd is nil, want tea.Quit")
-	}
-}
-
-func writeReplayFixture(t *testing.T, replay *store.Replay) string {
-	t.Helper()
-	session := uuid.NewString()
-	disk, err := store.NewStore(filepath.Join(security.Root, "sessions"))
-	if err != nil {
-		t.Fatalf("store.NewStore: %v", err)
-	}
-	journal, err := disk.CreateMain(session, store.RuntimeBaseline{
-		Inference: *testInference(nil),
-	})
-	if err != nil {
-		t.Fatalf("CreateMain: %v", err)
-	}
-	for i := 1; i < len(replay.Records); i++ {
-		rec := replay.Records[i]
-		if i+1 < len(replay.Records) && replay.Records[i+1].Role == llm.RoleTool {
-			var message llm.Message
-			if err := json.Unmarshal(rec.Msg, &message); err != nil {
-				t.Fatalf("decode assistant: %v", err)
-			}
-			message.ToolCalls = []llm.ToolCall{{
-				ID:    "call",
-				Name:  "tool_read",
-				Input: []byte(`{}`),
-			}}
-			raw, err := json.Marshal(message)
-			if err != nil {
-				t.Fatalf("encode assistant: %v", err)
-			}
-			tool, err := json.Marshal(llm.ToolMessage("call", "tool noise"))
-			if err != nil {
-				t.Fatalf("encode tool: %v", err)
-			}
-			_, err = journal.CommitAssistantToolUnit(store.MessageInput{
-				Role: rec.Role,
-				Msg:  raw,
-			}, store.MessageInput{
-				Role: llm.RoleTool,
-				Msg:  tool,
-			})
-			if err != nil {
-				t.Fatalf("commit tool unit: %v", err)
-			}
-			i++
-		} else {
-			if _, err := journal.CommitMessage(store.MessageInput{
-				Role: rec.Role,
-				Msg:  rec.Msg,
-			}); err != nil {
-				t.Fatalf("commit message: %v", err)
-			}
-		}
-	}
-	return session
-}
-
 func accountingTestClient(server *httptest.Server) *http.Client {
 	client := newAccountingHTTPClient()
 	client.Transport = server.Client().Transport
 	return client
-}
-
-func TestRewindAnnouncement(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		record store.Record
-	}{
-		{"SystemPrompt", store.Record{
-			Type:          store.RecordSystemPrompt,
-			SystemProfile: "socratic",
-			Announcement:  "System profile notice",
-		}},
-		{"Fork", store.Record{Type: store.RecordForkRuntime, ForkRuntime: &store.ForkRuntime{Announcement: "Fork notice"}}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			record := test.record
-			record.Seq = 3
-			items := rewindItems(&store.Replay{
-				Records: []store.Record{
-					{Seq: 1, Type: store.RecordRuntimeBaseline},
-					{
-						Seq:  2,
-						Type: store.RecordMessage,
-						Role: llm.RoleUser,
-						Msg:  userMsg("question"),
-					},
-					record,
-					{
-						Seq:           4,
-						Type:          store.RecordSystemPrompt,
-						SystemPrompt:  "ordinary edit",
-						SystemProfile: "socratic",
-					},
-					{
-						Seq:         5,
-						Type:        store.RecordForkRuntime,
-						ForkRuntime: &store.ForkRuntime{},
-					},
-				},
-				UserRows: []store.UserRow{{Seq: 2, Boundary: 1}},
-			})
-			if got, want := len(items), 2; got != want {
-				t.Fatalf("rewind item count = %d, want %d", got, want)
-			}
-			item := items[1]
-			if got, want := item.role, llm.RoleSystem; got != want {
-				t.Errorf("announcement role = %q, want %q", got, want)
-			}
-			want := record.Announcement
-			if record.ForkRuntime != nil {
-				want = record.ForkRuntime.Announcement
-			}
-			if got := item.text; got != want {
-				t.Errorf("announcement text = %q, want %q", got, want)
-			}
-			if item.enterable || item.boundary != 0 {
-				t.Errorf("announcement selection = (%t, %d), want (false, 0)", item.enterable, item.boundary)
-			}
-			m := model{}
-			if got := m.rewindRow(item, false); !strings.Contains(got, "system:") {
-				t.Errorf("announcement row = %q, want system label", got)
-			}
-		})
-	}
 }

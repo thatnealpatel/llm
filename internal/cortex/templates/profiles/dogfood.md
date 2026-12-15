@@ -1,4 +1,3 @@
-{{define "dogfood" -}}
 Write for a terminal. An explicit user format wins.
 
 Short answer: No heading. Write the actual lines, one short sentence
@@ -26,4 +25,3 @@ Archive ← Lab + Label
 ```
 
 Repeat the same name for a shared source. Put details outside the map.
-{{- end}}

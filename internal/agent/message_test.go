@@ -13,6 +13,7 @@ import (
 
 	"patel.codes/llm/internal/debug"
 	"patel.codes/llm/internal/llm"
+	"patel.codes/llm/internal/store"
 	"patel.codes/llm/internal/tools"
 )
 
@@ -136,7 +137,7 @@ func admitMessageChild(t *testing.T, parent *Agent, id, slug string) *messageChi
 	provider := &fakeProvider{}
 	child, err := New(t.Context(), &Params{
 		SessionID:  testSessionID,
-		Inference:  testInference(testModel, "child"),
+		Settings:   &store.Runtime{Inference: *testInference(testModel, "child")},
 		Models:     testModels(t),
 		Catalog:    stubCatalog(),
 		Tools:      []tools.Tool{tools.TaskTool()},
@@ -317,7 +318,7 @@ func TestMessageFeedbackEndpoint(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	main := mustNewConfigured(t, &Params{
-		Inference:   laneInference("main"),
+		Settings:    &store.Runtime{Inference: *laneInference("main")},
 		SessionID:   testSessionID,
 		HTTPClient:  server.Client(),
 		FeedbackURL: server.URL + "/feedback",

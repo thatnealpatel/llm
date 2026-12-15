@@ -1,7 +1,6 @@
 // Package testonly reports production declarations without production
-// references in the module. Like the gopls unusedfunc analyzer, it can
-// flag an unreferenced unexported declaration. Unlike unusedfunc, it
-// also checks exported declarations and ignores references from tests.
+// references. A declaration used by another package's tests cannot move
+// into its own package's test files.
 package testonly
 
 import (
@@ -27,11 +26,15 @@ func Run(idx *module.Index) []module.Finding {
 			continue
 		}
 		for id, obj := range p.TypesInfo.Uses {
-			if obj.Pkg() != nil && !vet.IsTestFile(p.Fset, id.Pos()) {
-				used[p.Fset.Position(obj.Pos())] = true
+			if obj.Pkg() == nil {
+				continue
 			}
+			if vet.IsTestFile(p.Fset, id.Pos()) && strings.TrimSuffix(p.PkgPath, "_test") == obj.Pkg().Path() {
+				continue
+			}
+			used[p.Fset.Position(obj.Pos())] = true
 		}
-		if vet.IsSelfPath(p.PkgPath) || p.PkgPath == "patel.codes/llm/cmd/yet" {
+		if vet.IsSelfPath(p.PkgPath) {
 			continue
 		}
 		for id, obj := range p.TypesInfo.Defs {

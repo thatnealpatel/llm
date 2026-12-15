@@ -10,7 +10,6 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"patel.codes/llm/internal/vet"
 	"patel.codes/llm/internal/vet/module"
 )
 
@@ -38,12 +37,12 @@ var Used = 3
 func UsedFunc() { _ = Used; T{}.Used() }
 func main() { UsedFunc() }
 func init() {}
-func OnlyTestFunc() {}
+func onlyTestFunc() {}
 func UnusedFunc() {}
 func WithLocals() { type Local int; const LocalConst = 1; var local Local; _ = local; _ = LocalConst }
 `,
 		"a_test.go": `package a
-func test() { _ = OnlyTest; OnlyTestFunc(); _ = NonZero; T{}.OnlyTest() }
+func test() { _ = OnlyTest; onlyTestFunc(); _ = NonZero; T{}.OnlyTest() }
 type TestType int
 `,
 	})
@@ -58,7 +57,7 @@ type TestType int
 		"a.J.NeverCalled has no production references",
 		"a.NonZero has no production references",
 		"a.OnlyTest has no production references",
-		"a.OnlyTestFunc has no production references",
+		"a.onlyTestFunc has no production references",
 		"a.T.Mismatch has no production references",
 		"a.T.main has no production references",
 		"a.Unused has no production references",
@@ -134,20 +133,27 @@ func texts(findings []module.Finding) []string {
 func TestPackageVariants(t *testing.T) {
 	const prod = `package a
 func Exported() {}
-func Other() {}
+func Other() { _ = private(0) }
 func TestOnly() {}
+func (private) Called() {}
+type private int
 func Unused() {}
+func Shared() {}
+const SharedValue = 42
 `
 	ordinary := check(t, "example/a", map[string]string{"a.go": prod})
 	variant := check(t, "example/a", map[string]string{
 		"a.go": prod,
 		"a_test.go": `package a
-func test() { TestOnly() }
+func test() { private(0).Called(); TestOnly() }
 `,
 	})
 	caller := check(t, "example/b", map[string]string{"b.go": `package b
 import "example/a"
 func init() { a.Exported() }
+`, "b_test.go": `package b
+import "example/a"
+func test() { a.Shared(); _ = a.SharedValue }
 `}, ordinary)
 	self := check(t, "patel.codes/llm/internal/vet/fixture", map[string]string{"self.go": `package fixture
 import "example/a"
@@ -165,36 +171,20 @@ func main() { a.Unused() }
 	idx := &module.Index{Pkgs: []*packages.Package{ordinary, variant, caller, self, externalTest, synthetic}}
 	findings := Run(idx)
 	got := texts(findings)
-	want := []string{"a.TestOnly has no production references", "a.Unused has no production references"}
+	want := []string{
+		"a.TestOnly has no production references",
+		"a.Unused has no production references",
+		"a.private.Called has no production references",
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got findings %q, want %q", got, want)
 	}
-	if len(findings) == 2 {
-		if got, want := findings[0].Pos.Line, 4; got != want {
-			t.Errorf("got line %d, want %d", got, want)
+	if len(findings) == 3 {
+		for i, line := range []int{4, 5, 7} {
+			if got := findings[i].Pos.Line; got != line {
+				t.Errorf("got line %d, want %d", got, line)
+			}
 		}
-		if got, want := findings[1].Pos.Line, 5; got != want {
-			t.Errorf("got line %d, want %d", got, want)
-		}
-	}
-}
-
-func TestExemption(t *testing.T) {
-	p := check(t, "example/a", map[string]string{"a.go": `package a
-func Kept() {} //yah:exempt intentional
-func Reported() {}
-`})
-	ex := vet.NewExemptions([]*packages.Package{p})
-	var visible []module.Finding
-	for _, f := range Run(&module.Index{Pkgs: []*packages.Package{p}}) {
-		if !ex.Suppress("testonly", f.Pos, f.Text) {
-			visible = append(visible, f)
-		}
-	}
-	got := texts(visible)
-	want := []string{"a.Reported has no production references"}
-	if !slices.Equal(got, want) {
-		t.Errorf("got findings %q, want %q", got, want)
 	}
 }
 

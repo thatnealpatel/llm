@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"patel.codes/llm/internal/machine"
 	"patel.codes/llm/internal/security"
 )
 
@@ -33,10 +34,11 @@ type Binary struct {
 }
 
 type Status struct {
-	RunningVersion string            `json:"running_version"`
-	Roles          []string          `json:"roles"`
-	Installed      map[string]Binary `json:"installed"`
-	Operation      *Operation        `json:"operation,omitempty"`
+	Version   string              `json:"version"`
+	Roles     []string            `json:"roles"`
+	Installed map[string]Binary   `json:"installed"`
+	Util      machine.Utilization `json:"util"`
+	Operation *Operation          `json:"operation,omitempty"`
 }
 
 type Server struct {
@@ -65,6 +67,11 @@ func New(executor *Executor, runningVersion string) *Server {
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	utilization, err := machine.Snapshot()
+	if err != nil {
+		http.Error(w, "read system utilization", http.StatusInternalServerError)
+		return
+	}
 	var operation *Operation
 	s.mu.Lock()
 	if s.latest != nil {
@@ -73,10 +80,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, Status{
-		RunningVersion: s.runningVersion,
-		Roles:          s.executor.Config.Roles,
-		Installed:      s.executor.Installed(),
-		Operation:      operation,
+		Version:   s.runningVersion,
+		Roles:     s.executor.Config.Roles,
+		Installed: s.executor.Installed(),
+		Util:      utilization,
+		Operation: operation,
 	})
 }
 

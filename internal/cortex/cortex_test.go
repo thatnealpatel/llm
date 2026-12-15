@@ -85,7 +85,7 @@ func TestSystemPromptGolden(t *testing.T) {
 				Enrolled:      true,
 				Directory:     "/home/dev/p/yah",
 				GerritProject: "yah",
-			})
+			}, true)
 		}},
 	}
 	produced := make(map[string]bool, len(cases))
@@ -328,7 +328,7 @@ func TestSocraticPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ordinary prompt: %v", err)
 	}
-	socratic, err := SystemPromptParts("personality", names, false, SystemProfileSocratic)
+	socratic, err := SystemPromptParts("personality", names, false, "socratic")
 	if err != nil {
 		t.Fatalf("socratic prompt: %v", err)
 	}
@@ -403,6 +403,43 @@ func TestDogfoodPrompt(t *testing.T) {
 		}
 		if dogfood.Tools != ordinary.Tools || dogfood.Personality != ordinary.Personality {
 			t.Errorf("dogfood changed tool guidance or personality (headless=%t)", headless)
+		}
+	}
+}
+
+func TestGuidanceReplacement(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "y/lib/internal/cortex/templates/guidance")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "output.md"), []byte("Concise {{literal}} output."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "subagent.md"), []byte("Worker marker."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := guidanceCatalog.Load(home); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(guidanceCatalog.UseBuiltins)
+	main, err := systemPrompt("", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := SubagentSystemPrompt("host marker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(main, "Concise {{literal}} output.") || strings.Contains(main, "**Interact directly.**") {
+		t.Errorf("main guidance = %q, want only the replacement output slot", main)
+	}
+	if !strings.Contains(child, "Worker marker.") || strings.Contains(child, "**Take ownership.**") || !strings.Contains(child, "host marker") {
+		t.Errorf("child = %q, want host policy without shipped guidance", child)
+	}
+	for _, body := range []string{main, child} {
+		if !strings.Contains(body, "## the `yah` harness runtime") || !strings.Contains(body, "`yah` tags mark provenance") {
+			t.Errorf("missing mandatory sections in %q", body)
 		}
 	}
 }

@@ -82,9 +82,9 @@ func TestYetworkServerRouteSeparationAndMethods(t *testing.T) {
 		want               int
 	}{
 		{
-			name:   "InfoTrustedMux",
+			name:   "StatusTrustedMux",
 			method: http.MethodGet,
-			path:   "/info",
+			path:   "/status",
 			mux:    server.TrustedMux,
 			want:   http.StatusNotFound,
 		},

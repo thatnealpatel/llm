@@ -19,11 +19,11 @@
 // Regular files under a root replicate. So do the standing policy files
 // ~/.config/yah/system.md and ~/.config/yah/<key>/system.md. An edit to
 // the global file on any enrolled sandbox changes policy for all projects
-// on every enrolled sandbox. Custom /system profiles in ~/.config/yah/sys/*.md
-// also replicate. Three Claude files are shared the same way:
+// on every enrolled sandbox. Three Claude files are shared the same way:
 // ~/.claude/CLAUDE.md, ~/.claude/settings.json, and ~/.claude/statusline-command.sh.
 // Nothing else under ~/.claude replicates. Use regular files at these
 // paths: YFS removes a symlink at a shared file but never follows it.
+// Files under ~/.config/yah/sys do not replicate.
 //
 // These stay on the host where you made them:
 //
@@ -202,13 +202,9 @@
 //
 //	flock .lake/lockfile lake build
 //
-// A new workspace has no build cache. In a workspace without a .lake
-// directory, the first command you run through yah's Bash tool that
-// contains "lake build" prepares one from what the project directory
-// has: .lake/packages becomes a symlink to the project directory's
-// packages, and .lake/build is copied in full while the lock is held.
-// If the project directory has neither, nothing is prepared. See
-// [PrepareWorkspaceLake].
+// Each workspace has its own .lake directory, including dependency
+// checkouts. Projects can set enableArtifactCache and restoreAllArtifacts
+// in their Lake configuration to reuse completed builds on this host.
 //
 // When a subagent returns, the .lake directory of its workspace is
 // removed. See [CleanupWorkspaceLake].

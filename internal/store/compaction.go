@@ -32,9 +32,8 @@ type JournalHead struct {
 }
 
 type ContextSnapshot struct {
-	StartSeq           uint64
-	Projection         ContextProjection
-	CompactionOverride *int // nil means no explicit override
+	StartSeq   uint64
+	Projection ContextProjection
 }
 
 // Returns the suffix records after the one at cutSeq.

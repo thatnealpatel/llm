@@ -153,7 +153,7 @@ func (a *Agent) evaluateNudge(ctx context.Context, name string, facts store.Nudg
 	}
 	oneshoot, err := a.newHelper(evaluatorCtx, Params{
 		SessionID:        a.session,
-		Inference:        &inference,
+		Settings:         &store.Runtime{Inference: inference},
 		HTTPClient:       a.httpClient,
 		IgnoredProviders: a.ignoredProviders,
 		Models:           a.models,

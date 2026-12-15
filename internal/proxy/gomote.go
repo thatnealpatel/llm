@@ -67,7 +67,7 @@ func (p *proxy) serveGomote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostname := strings.ToLower(rand.Text())
-	started, err := gomote.Provision(ctx, p.secretsDir, request.Builder, hostname)
+	started, err := gomote.Provision(ctx, p.client, p.secretsDir, request.Builder, hostname)
 	release := func() { <-p.gomotes }
 	if started {
 		defer time.AfterFunc(30*time.Minute, release)
@@ -75,9 +75,10 @@ func (p *proxy) serveGomote(w http.ResponseWriter, r *http.Request) {
 		release()
 	}
 	if err != nil {
+		p.logger.Error("gomote provisioning failed", "builder", request.Builder, "started", started, "err", err)
 		http.Error(w, "provisioning failed", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprintln(w, "tail://"+hostname)
+	fmt.Fprintln(w, "tailscaled://"+hostname)
 }

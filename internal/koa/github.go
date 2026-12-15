@@ -140,7 +140,7 @@ func (k *koa) provenance(ctx context.Context, target string) string {
 	if !strings.HasPrefix(k.env.SessionTag, "Yah-Session: ") {
 		return ""
 	}
-	s := "\n\n" + k.env.SessionTag
+	s := "\n\n`" + k.env.SessionTag + "`"
 	repo, err := gerrit.OpenRepo(ctx)
 	if err != nil {
 		return s

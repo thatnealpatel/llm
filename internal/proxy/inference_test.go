@@ -60,8 +60,17 @@ func TestIsOutputEventAnt(t *testing.T) {
 }
 
 func TestInferenceDeriveOutcome(t *testing.T) {
-	finalError := inferenceAttempt{UUID: "final", Status: http.StatusOK, Disposition: dispositionFinal, Error: "invalid_request_error"}
-	supersededError := inferenceAttempt{UUID: "superseded", Disposition: dispositionSuperseded, Error: codexOverloadErrorCode}
+	finalError := inferenceAttempt{
+		UUID:        "final",
+		Status:      http.StatusOK,
+		Disposition: dispositionFinal,
+		Error:       "invalid_request_error",
+	}
+	supersededError := inferenceAttempt{
+		UUID:        "superseded",
+		Disposition: dispositionSuperseded,
+		Error:       codexOverloadErrorCode,
+	}
 	for _, tt := range []struct {
 		name     string
 		status   int
@@ -69,14 +78,59 @@ func TestInferenceDeriveOutcome(t *testing.T) {
 		relayErr error
 		want     inferenceOutcome
 	}{
-		{name: "FinalClassifiedError", status: http.StatusOK, attempts: []inferenceAttempt{finalError}, want: outcomeUpstreamError},
-		{name: "ExhaustedOverload", status: http.StatusOK, attempts: []inferenceAttempt{{UUID: "final", Status: http.StatusOK, Disposition: dispositionFinal, Error: codexOverloadErrorCode}}, want: outcomeUpstreamError},
-		{name: "SuccessAfterSupersededError", status: http.StatusOK, attempts: []inferenceAttempt{supersededError, {UUID: "success", Disposition: dispositionFinal}}, want: outcomeOK},
-		{name: "SupersededOnly", status: http.StatusOK, attempts: []inferenceAttempt{supersededError}, want: outcomeOK},
-		{name: "RelayErrorPrecedence", status: http.StatusOK, attempts: []inferenceAttempt{finalError}, relayErr: errors.New("relay failed"), want: outcomeRelayError},
-		{name: "CancellationPrecedence", status: 0, attempts: []inferenceAttempt{finalError}, want: outcomeCanceled},
-		{name: "NoAttempts", status: http.StatusOK, want: outcomeRejected},
-		{name: "HTTPError", status: http.StatusBadGateway, attempts: []inferenceAttempt{{UUID: "final", Disposition: dispositionFinal}}, want: outcomeUpstreamError},
+		{
+			name:     "FinalClassifiedError",
+			status:   http.StatusOK,
+			attempts: []inferenceAttempt{finalError},
+			want:     outcomeUpstreamError,
+		},
+		{
+			name:   "ExhaustedOverload",
+			status: http.StatusOK,
+			attempts: []inferenceAttempt{{
+				UUID:        "final",
+				Status:      http.StatusOK,
+				Disposition: dispositionFinal,
+				Error:       codexOverloadErrorCode,
+			}},
+			want: outcomeUpstreamError,
+		},
+		{
+			name:     "SuccessAfterSupersededError",
+			status:   http.StatusOK,
+			attempts: []inferenceAttempt{supersededError, {UUID: "success", Disposition: dispositionFinal}},
+			want:     outcomeOK,
+		},
+		{
+			name:     "SupersededOnly",
+			status:   http.StatusOK,
+			attempts: []inferenceAttempt{supersededError},
+			want:     outcomeOK,
+		},
+		{
+			name:     "RelayErrorPrecedence",
+			status:   http.StatusOK,
+			attempts: []inferenceAttempt{finalError},
+			relayErr: errors.New("relay failed"),
+			want:     outcomeRelayError,
+		},
+		{
+			name:     "CancellationPrecedence",
+			status:   0,
+			attempts: []inferenceAttempt{finalError},
+			want:     outcomeCanceled,
+		},
+		{
+			name:   "NoAttempts",
+			status: http.StatusOK,
+			want:   outcomeRejected,
+		},
+		{
+			name:     "HTTPError",
+			status:   http.StatusBadGateway,
+			attempts: []inferenceAttempt{{UUID: "final", Disposition: dispositionFinal}},
+			want:     outcomeUpstreamError,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			obs := inferenceObs{attempts: tt.attempts, relayErr: tt.relayErr}

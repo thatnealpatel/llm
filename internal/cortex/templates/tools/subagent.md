@@ -1,4 +1,3 @@
-{{define "tool_subagent"}}
 ### `tool_subagent`
 
 Inspect first. Delegate concrete questions that affect your next action.
@@ -22,4 +21,3 @@ Check diffs, tests, and findings against the USER's requirements. An
 accurate finding may need no change. For workflow reviews, ask what real
 operation was tried, what happened, and what's unverified. For cuts, ask
 what behavior would be lost.
-{{end}}
