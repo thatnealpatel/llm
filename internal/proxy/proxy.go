@@ -284,7 +284,7 @@ func newProxyBase(logger *slog.Logger, secretsDir, registryPath string, localCli
 	}
 
 	whois := func(ctx context.Context, addr string) (string, error) {
-		return yetwork.Whois(ctx, localClient, addr)
+		return security.Whois(ctx, localClient, addr)
 	}
 	registry := newSessionRegistry(registryPath, logger)
 	sessions := &sessionRouter{
@@ -332,7 +332,7 @@ func newConfiguredProxy(logger *slog.Logger, secretsDir, registryPath string, lo
 		return nil, err
 	}
 	for name, relativePath := range config.Codex {
-		credentialPath, err := privateSecretPath(secretsDir, relativePath)
+		credentialPath, err := security.ResolveCredentialPath(secretsDir, relativePath)
 		if err != nil {
 			return nil, fmt.Errorf("Codex account %q: %w", name, err)
 		}
@@ -376,7 +376,7 @@ func (p *proxy) codexQuotasForPeer(peer string) CodexQuotasResponse {
 		accounts[name] = p.codexQuotas[name]
 	}
 	return CodexQuotasResponse{
-		SelectedAccount: codexAccountForPeer(peer, p.codexHosts),
+		SelectedAccount: security.CodexAccountForPeer(peer, p.codexHosts),
 		Accounts:        accounts,
 	}
 }
@@ -558,7 +558,7 @@ func (p *proxy) serveOpenRouterInference(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
 	}
-	key := p.openRouterKeyForPeer(meta.peer)
+	key := security.OpenRouterKeyForPeer(meta.peer, p.orHostKeys, p.orKey)
 	if key == "" {
 		http.Error(w, "openrouter key unavailable", http.StatusServiceUnavailable)
 		return
@@ -810,7 +810,7 @@ func (p *proxy) serveOpenRouterDebug(w http.ResponseWriter, r *http.Request, ide
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	key := p.openRouterKeyForPeer(identity)
+	key := security.OpenRouterKeyForPeer(identity, p.orHostKeys, p.orKey)
 	if key == "" {
 		http.Error(w, "openrouter backend not configured", http.StatusServiceUnavailable)
 		return
@@ -1098,26 +1098,10 @@ func (p *proxy) codexAttemptErrClass(ctx context.Context, err error) string {
 	return "transport"
 }
 
-func codexAccountForPeer(peer string, hosts map[string]string) string {
-	host, _, _ := strings.Cut(peer, ".")
-	if account, exists := hosts[host]; exists {
-		return account
-	}
-	return "primary"
-}
-
-func (p *proxy) openRouterKeyForPeer(peer string) string {
-	host, _, _ := strings.Cut(peer, ".")
-	if key, exists := p.orHostKeys[host]; exists {
-		return key
-	}
-	return p.orKey
-}
-
 func (p *proxy) codexAuthForPeer(peer string) *codex.Auth {
 	p.codexMu.Lock()
 	defer p.codexMu.Unlock()
-	return p.codexAccounts[codexAccountForPeer(peer, p.codexHosts)]
+	return p.codexAccounts[security.CodexAccountForPeer(peer, p.codexHosts)]
 }
 
 func (p *proxy) codexAttemptWithAuth(ctx context.Context, body []byte, obs *inferenceObs, idx int, auth *codex.Auth, client http.Header) (*http.Response, func(), error) {
@@ -1608,14 +1592,6 @@ func (p *proxy) extractCodexUsage(data []byte, meta relayMeta) {
 	}
 }
 
-// braveSearchBase is the Brave Search API origin.
-const braveSearchBase = "https://api.search.brave.com"
-
-const (
-	openAlexBase              = "https://api.openalex.org"
-	openAlexMaxResponse int64 = 1 << 20
-)
-
 func (p *proxy) serveOpenAlex(w http.ResponseWriter, r *http.Request) {
 	if p.openAlexKey == "" {
 		http.Error(w, "openalex backend not configured", http.StatusServiceUnavailable)
@@ -1640,7 +1616,7 @@ func (p *proxy) serveOpenAlex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "openalex request body not allowed", http.StatusBadRequest)
 		return
 	}
-	outURL := openAlexBase + (&url.URL{Path: strings.TrimPrefix(r.URL.Path, "/openalex"), RawQuery: query.Encode()}).String()
+	outURL := security.OpenAlexBase + (&url.URL{Path: strings.TrimPrefix(r.URL.Path, "/openalex"), RawQuery: query.Encode()}).String()
 	singleton := r.URL.Path != "/openalex/works"
 	var (
 		resp         *http.Response
@@ -1666,7 +1642,7 @@ func (p *proxy) serveOpenAlex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "openalex upstream error", http.StatusBadGateway)
 			return
 		}
-		responseBody, err = security.ReadAllLimited(resp.Body, openAlexMaxResponse)
+		responseBody, err = security.ReadOpenAlexResponse(resp)
 		resp.Body.Close()
 		if err != nil {
 			if r.Context().Err() != nil {
@@ -1679,7 +1655,7 @@ func (p *proxy) serveOpenAlex(w http.ResponseWriter, r *http.Request) {
 		if !singleton || resp.StatusCode < 300 || resp.StatusCode >= 400 || resp.StatusCode == http.StatusNotModified {
 			break
 		}
-		target := openAlexCanonicalLocation(outReq.URL, resp.Header.Get("Location"))
+		target := security.OpenAlexCanonicalLocation(outReq.URL, resp.Header.Get("Location"))
 		if attempt != 0 || len(resp.Header.Values("Location")) != 1 || (resp.StatusCode != http.StatusMovedPermanently && resp.StatusCode != http.StatusPermanentRedirect) || target == "" || target == outURL {
 			http.Error(w, "openalex upstream redirect rejected", http.StatusBadGateway)
 			return
@@ -1697,7 +1673,7 @@ func (p *proxy) serveOpenAlex(w http.ResponseWriter, r *http.Request) {
 
 func validateOpenAlexRequest(r *http.Request) (url.Values, int) {
 	if r.URL.Path != "/openalex/works" {
-		if !strings.HasPrefix(r.URL.Path, "/openalex/works/") || !validOpenAlexID(strings.TrimPrefix(r.URL.Path, "/openalex/works/")) || r.URL.RawPath != "" {
+		if !strings.HasPrefix(r.URL.Path, "/openalex/works/") || !security.ValidOpenAlexID(strings.TrimPrefix(r.URL.Path, "/openalex/works/")) || r.URL.RawPath != "" {
 			return nil, http.StatusNotFound
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -1729,30 +1705,18 @@ func validateOpenAlexRequest(r *http.Request) (url.Values, int) {
 			valid = len(query) == 2 && len(ids) <= 5
 			seen := make(map[string]bool)
 			for _, id := range ids {
-				valid = valid && validOpenAlexID(id) && !seen[id]
+				valid = valid && security.ValidOpenAlexID(id) && !seen[id]
 				seen[id] = true
 			}
 		case strings.HasPrefix(filter[0], "cites:"):
-			valid = len(query) == 3 && query.Get("sort") == "publication_date:desc" && validOpenAlexID(strings.TrimPrefix(filter[0], "cites:"))
+			valid = len(query) == 3 && query.Get("sort") == "publication_date:desc" && security.ValidOpenAlexID(strings.TrimPrefix(filter[0], "cites:"))
 		}
 	}
-	outURL := openAlexBase + (&url.URL{Path: "/works", RawQuery: query.Encode()}).String()
+	outURL := security.OpenAlexBase + (&url.URL{Path: "/works", RawQuery: query.Encode()}).String()
 	if !valid || len(outURL) > 4094 {
 		return nil, http.StatusBadRequest
 	}
 	return query, 0
-}
-
-func validOpenAlexID(id string) bool {
-	if len(id) < 2 || id[0] != 'W' || id[1] < '1' || id[1] > '9' {
-		return false
-	}
-	for _, digit := range id[2:] {
-		if digit < '0' || digit > '9' {
-			return false
-		}
-	}
-	return len(openAlexBase+"/works/"+id) <= 4094
 }
 
 func validOpenAlexDOI(value string) bool {
@@ -1779,21 +1743,6 @@ func validOpenAlexDOI(value string) bool {
 		}
 	}
 	return true
-}
-
-func openAlexCanonicalLocation(origin *url.URL, location string) string {
-	if location == "" || strings.Contains(location, "#") {
-		return ""
-	}
-	target, err := url.Parse(location)
-	if err != nil {
-		return ""
-	}
-	target = origin.ResolveReference(target)
-	if target.Scheme != "https" || target.Host != "api.openalex.org" || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" || target.RawPath != "" || !strings.HasPrefix(target.Path, "/works/") || !validOpenAlexID(strings.TrimPrefix(target.Path, "/works/")) {
-		return ""
-	}
-	return target.String()
 }
 
 func validOpenAlexSearchText(value string) bool {
@@ -1841,7 +1790,7 @@ func (p *proxy) serveSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bravePath := strings.TrimPrefix(r.URL.Path, "/search")
-	outURL := braveSearchBase + bravePath
+	outURL := security.BraveSearchBase + bravePath
 	if r.URL.RawQuery != "" {
 		outURL += "?" + r.URL.RawQuery
 	}
@@ -2162,7 +2111,7 @@ type githubConfig struct {
 // beneath the secrets directory. A missing or empty file yields an empty
 // key so callers fail closed.
 func readOpenRouterKey(secretsDir, relativePath string) (string, error) {
-	credentialPath, err := privateSecretPath(secretsDir, relativePath)
+	credentialPath, err := security.ResolveCredentialPath(secretsDir, relativePath)
 	if err != nil {
 		return "", err
 	}
@@ -2173,30 +2122,11 @@ func readOpenRouterKey(secretsDir, relativePath string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-func privateSecretPath(root, relativePath string) (string, error) {
-	if err := security.ValidateCredentialPath(relativePath); err != nil {
-		return "", err
-	}
-	rootPath, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("resolve secrets directory: %w", err)
-	}
-	credentialPath, err := filepath.EvalSymlinks(filepath.Join(root, relativePath))
-	if err != nil {
-		return "", fmt.Errorf("resolve credential %q: %w", relativePath, err)
-	}
-	within, err := filepath.Rel(rootPath, credentialPath)
-	if err != nil || !filepath.IsLocal(within) || within == "." {
-		return "", fmt.Errorf("%w: credential %q escapes the secrets directory", security.ErrProxyConfig, relativePath)
-	}
-	return credentialPath, nil
-}
-
 func loadConfiguredGitHub(config security.GitHubConfig, secretsDir string) (*githubConfig, error) {
 	if config.PAT == "" && len(config.Capabilities) == 0 {
 		return nil, nil
 	}
-	patPath, err := privateSecretPath(secretsDir, config.PAT)
+	patPath, err := security.ResolveCredentialPath(secretsDir, config.PAT)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub PAT: %w", err)
 	}
@@ -2213,45 +2143,6 @@ func loadConfiguredGitHub(config security.GitHubConfig, secretsDir string) (*git
 		return nil, fmt.Errorf("load GitHub ACL: %w", err)
 	}
 	return &githubConfig{pat: pat, acl: acl}, nil
-}
-
-func ghRepoPath(apiPath string) (owner, repo string) {
-	rest, ok := strings.CutPrefix(apiPath, "/repos/")
-	if !ok {
-		return "", ""
-	}
-	owner, rest, _ = strings.Cut(rest, "/")
-	repo, _, _ = strings.Cut(rest, "/")
-	if owner == "" || repo == "" {
-		return "", ""
-	}
-	return strings.ToLower(owner), strings.ToLower(repo)
-}
-
-// ghQueryRepos extracts all repo:owner/repo
-// references from the q query parameter.
-func ghQueryRepos(query url.Values) []string {
-	q := query.Get("q")
-	var repos []string
-	for token := range strings.FieldsSeq(q) {
-		if strings.HasPrefix(token, "repo:") {
-			candidate := token[len("repo:"):]
-			if strings.Contains(candidate, "/") {
-				repos = append(repos, candidate)
-			}
-		}
-	}
-	return repos
-}
-
-// ghScopeHeaders are response headers
-// that disclose PAT scope and client ID.
-// They are stripped before writing the
-// response to the caller.
-var ghScopeHeaders = []string{
-	"X-OAuth-Scopes",
-	"X-OAuth-Client-Id",
-	"X-Accepted-OAuth-Scopes",
 }
 
 const (
@@ -3033,51 +2924,27 @@ func (p *proxy) serveGH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strip the /gh prefix and clean traversal segments so the
-	// ACL check runs against the resolved path.
-	apiPath := path.Clean(strings.TrimPrefix(r.URL.Path, "/gh"))
-
-	owner, repo := ghRepoPath(apiPath)
-	queryRepos := ghQueryRepos(r.URL.Query())
-
-	// Must have at least one repo reference (path or query).
-	if owner == "" && len(queryRepos) == 0 {
+	request, decision := p.github.acl.Check(r.Method, r.URL)
+	switch decision {
+	case security.ACLMissingRepo:
 		http.Error(w, "could not extract owner/repo from request", http.StatusBadRequest)
 		return
+	case security.ACLInvalidQualifier:
+		http.Error(w, "invalid repo qualifier", http.StatusBadRequest)
+		return
+	case security.ACLDenyUnknown:
+		http.Error(w, "repo not authorized", http.StatusForbidden)
+		return
+	case security.ACLDenyUnmapped:
+		http.Error(w, "permission denied: endpoint not mapped", http.StatusForbidden)
+		return
+	case security.ACLAllow:
+	default:
+		http.Error(w, "path not authorized", http.StatusForbidden)
+		return
 	}
-
-	if owner != "" {
-		switch p.github.acl.Check(r.Method, apiPath, owner, repo) {
-		case security.ACLDenyUnknown:
-			http.Error(w, "repo not authorized", http.StatusForbidden)
-			return
-		case security.ACLDenyUnmapped:
-			http.Error(w, "permission denied: endpoint not mapped", http.StatusForbidden)
-			return
-		}
-	}
-
-	// Query-only (search): consult the ACL
-	// using the first query repo to resolve
-	// the endpoint. The repo: qualifiers
-	// rely on PAT scope for authorization;
-	// the ACL only gates the endpoint shape.
-	if owner == "" {
-		qr := queryRepos[0]
-		slash := strings.IndexByte(qr, '/')
-		if slash <= 0 || slash >= len(qr)-1 {
-			http.Error(w, "invalid repo qualifier", http.StatusBadRequest)
-			return
-		}
-		qOwner, qRepo := strings.ToLower(qr[:slash]), strings.ToLower(qr[slash+1:])
-		switch p.github.acl.Check(r.Method, apiPath, qOwner, qRepo) {
-		case security.ACLDenyUnknown, security.ACLDenyUnmapped:
-			http.Error(w, "path not authorized", http.StatusForbidden)
-			return
-		}
-	}
-
-	p.logger.Info("gh forward", "owner", owner, "repo", repo, "queryRepos", queryRepos, "apiPath", apiPath)
+	apiPath, owner, repo := request.Path, request.Owner, request.Repo
+	p.logger.Info("gh forward", "owner", owner, "repo", repo, "queryRepos", request.QueryRepos, "apiPath", apiPath)
 
 	select {
 	case p.gh <- struct{}{}:
@@ -3149,9 +3016,7 @@ func (p *proxy) serveGH(w http.ResponseWriter, r *http.Request) {
 	}
 
 	copyHeaders(w, resp.Header)
-	for _, h := range ghScopeHeaders {
-		w.Header().Del(h)
-	}
+	security.StripGitHubScopeHeaders(w.Header())
 	// Keep pagination on-proxy: clients
 	// follow Link rel="next" verbatim.
 	rewriteGHLinks(w.Header(), r.Host)

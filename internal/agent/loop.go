@@ -375,6 +375,12 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 			return &TurnResult{Outcome: TurnYielded, deferredFinal: true}, nil
 		}
 
+		if !t.recovering {
+			if err := announceChildren(ctx, a, t); err != nil {
+				return nil, err
+			}
+		}
+
 		if returning {
 			ephemeral = append(ephemeral, llm.UserMessage(llm.YahHarness(
 				"Descendants are waiting. Use tool_task now to message or cancel waiting descendants. You have one step. Do not start new work.")))
@@ -393,10 +399,6 @@ func executeTurn(ctx context.Context, a *Agent, t *turn) (result *TurnResult, er
 			}
 		}
 		msgs = append(msgs, ephemeral...)
-		if slugs := a.childSlugs(ctx); len(slugs) > 0 {
-			text := llm.YahHarness(fmt.Sprintf("Background subagents currently running: %q. Their results will be delivered when they finish.", slugs))
-			msgs = append(msgs, llm.UserMessage(text))
-		}
 		var allowedTools []string
 		if t.request.policy == turnPolicyCoordinateDescendants {
 			allowedTools = []string{tools.TaskName}
@@ -749,6 +751,45 @@ func recordTelemetry(ctx context.Context, a *Agent, t *turn, req *llm.Request, r
 	if a.Ask(ctx, event) == nil {
 		<-reply
 	}
+}
+
+// announceChildren records the running children when they differ from
+// the last reminder in the visible history. Keeping the reminder in
+// place preserves the request prefix for incremental replay.
+func announceChildren(ctx context.Context, a *Agent, t *turn) error {
+	const label = "Background subagents currently running: "
+	isReminder := func(m llm.Message) bool {
+		return m.Role == llm.RoleSystem && strings.HasPrefix(m.Text, `<yah type="harness">`+label)
+	}
+	var previous string
+	if t.view.available {
+		for _, record := range slices.Backward(t.view.projection.Suffix) {
+			if isReminder(record.Message) {
+				previous = record.Message.Text
+				break
+			}
+		}
+	} else {
+		for _, m := range slices.Backward(t.history) {
+			if isReminder(m) {
+				previous = m.Text
+				break
+			}
+		}
+	}
+	slugs := a.childSlugs(ctx)
+	if len(slugs) == 0 && previous == "" {
+		return nil
+	}
+	text := label + "None."
+	if len(slugs) > 0 {
+		text = fmt.Sprintf(label+"%q. Their results will be delivered when they finish.", slugs)
+	}
+	reminder := llm.YahHarness(text)
+	if reminder == previous {
+		return nil
+	}
+	return appendBusText(ctx, a, t, llm.RoleSystem, reminder)
 }
 
 func (a *Agent) childSlugs(ctx context.Context) []string {

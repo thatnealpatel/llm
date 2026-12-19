@@ -152,14 +152,36 @@ func HostHasSandboxTag(status *ipnstate.Status) bool {
 }
 
 func IsPrivilegedHost(status *ipnstate.Status) bool {
-	tags := hostTags(status)
+	return hasTrustedRole(hostTags(status), TagPrivileged)
+}
+
+// LaunchHostAllowed reports whether the command center
+// may start a session on peer. Unlike IsSandbox, it
+// permits other sandbox roles such as tag:forge.
+func LaunchHostAllowed(peer *ipnstate.PeerStatus) bool {
+	return peer != nil && peer.Tags != nil && slices.Contains(peer.Tags.AsSlice(), TagSandbox)
+}
+
+// ControllerPeerAllowed reports whether peer may manage
+// Codex enrollment.
+func ControllerPeerAllowed(peer *apitype.WhoIsResponse) bool {
+	return peer != nil && peer.Node != nil && hasTrustedRole(peer.Node.Tags, TagPrivileged)
+}
+
+// GenerationPeerAllowed reports whether peer may submit
+// generation records.
+func GenerationPeerAllowed(peer *apitype.WhoIsResponse) bool {
+	return peer != nil && peer.Node != nil && hasTrustedRole(peer.Node.Tags, TagProxy)
+}
+
+func hasTrustedRole(tags []string, role string) bool {
 	for _, tag := range tags {
 		switch tag {
 		case TagSandbox, TagMote, TagInference, TagForge:
 			return false
 		}
 	}
-	return slices.Contains(tags, TagPrivileged)
+	return slices.Contains(tags, role)
 }
 
 func IsSandbox(peer *apitype.WhoIsResponse) bool {

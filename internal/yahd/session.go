@@ -28,6 +28,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd := exec.CommandContext(r.Context(), "tmux", "-N", "split-window", "-d", "-c", "#{client_cwd}", "--", filepath.Join(s.executor.BinDir, "yah"), "-uuid", request.UUID)
 	cmd.Dir = directory
+	cmd.Env = append(cmd.Environ(), "PATH="+s.executor.BinDir+":"+os.Getenv("PATH"))
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		http.Error(w, "tmux split failed", http.StatusServiceUnavailable)

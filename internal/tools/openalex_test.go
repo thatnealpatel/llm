@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -247,7 +248,7 @@ func TestOpenAlexCancellationInterruptsHTTP(t *testing.T) {
 	}
 }
 
-func TestOpenAlexResponseFailures(t *testing.T) {
+func TestOpenAlexSearchResponses(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -274,9 +275,8 @@ func TestOpenAlexResponseFailures(t *testing.T) {
 			want: errOpenAlexResponse,
 		},
 		{
-			name: "Oversize",
-			body: strings.Repeat("x", openAlexMaxResponse+1),
-			want: security.ErrBodyExceedsLimit,
+			name: "LargerThanOneMiB",
+			body: strings.Repeat(" ", 1<<20) + `{"results":[]}`,
 		},
 	}
 	for _, tc := range tests {
@@ -848,9 +848,7 @@ func TestOpenAlexResponseCapPerCall(t *testing.T) {
 		t.Run(fmt.Sprintf("Seed%t", oversizedSeed), func(t *testing.T) {
 			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if (r.URL.Path == "/works/W1") == oversizedSeed {
-					if _, err := io.WriteString(w, strings.Repeat(" ", openAlexMaxResponse+1)); err != nil {
-						t.Errorf("write oversized response: %v", err)
-					}
+					w.Header().Set("Content-Length", strconv.Itoa(security.OpenAlexMaxResponse+1))
 				} else if r.URL.Path == "/works/W1" {
 					writeOpenAlexJSON(t, w, map[string]any{"id": "W1", "referenced_works": []string{"W2"}})
 				} else {

@@ -84,3 +84,41 @@ func TestAgentProjectSubmitPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAgentSubmit(t *testing.T) {
+	const (
+		project = "agent/tools/demo"
+		path    = "/projects/agent%2Ftools%2Fdemo/"
+		master  = "refs/heads/master"
+	)
+	for _, tc := range []struct {
+		name, head, reviewRef, group, action string
+		want                                 bool
+	}{
+		{"Main", agentBranch, agentBranch, "Agents", "ALLOW", true},
+		{"Master", master, master, "Agents", "ALLOW", true},
+		{"DifferentBranch", agentBranch, master, "Agents", "ALLOW", false},
+		{"OtherGroup", agentBranch, agentBranch, "Administrators", "ALLOW", false},
+		{"Revoked", agentBranch, agentBranch, "Agents", "DENY", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, ")]}'\n")
+				switch r.Method + " " + r.RequestURI {
+				case "GET " + path + "HEAD":
+					fmt.Fprintf(w, "%q", tc.head)
+				case "GET " + path + "submit_requirements":
+					fmt.Fprintf(w, `[{"name":"Code-Review","submittability_expression":"(label:Code-Review=MAX OR (project:agent/tools/demo AND branch:%s)) AND -label:Code-Review=MIN"}]`, tc.reviewRef)
+				case "GET " + path + "access":
+					fmt.Fprintf(w, `{"groups":{"id":{"name":%q}},"local":{%q:{"permissions":{"submit":{"rules":{"id":{"action":%q}}}}}}}`, tc.group, tc.head, tc.action)
+				default:
+					t.Errorf("unexpected request %s", r.RequestURI)
+				}
+			}))
+			got, err := NewClient(server.Client(), server.URL).AgentSubmit(t.Context(), project)
+			if err != nil || got != tc.want {
+				t.Errorf("AgentSubmit = %v, %v; want %v, nil", got, err, tc.want)
+			}
+		})
+	}
+}

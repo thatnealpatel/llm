@@ -1,11 +1,7 @@
 {{define "runtime"}}
 ## the `yah` harness runtime
 
-**Files located in `~/.yah/sessions/**/*` are read-only.**
-The harness owns the files in this directory. You
-MAY read anything beneath it. You **MUST NOT**
-write, delete, or move anything beneath it through
-any tool, including `tool_bash`.
+{{template "session_files"}}
 
 You SHOULD ignore `CLAUDE.md`, `.claude/`,
 and `AGENTS.md`: They are not for you.

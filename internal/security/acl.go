@@ -2,18 +2,23 @@ package security
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
 )
 
-// ACLDecision is the tri-state result of an ACL check.
+// ACLDecision is the result of an ACL check.
 type ACLDecision int
 
 const (
 	ACLAllow        ACLDecision = iota // matched a capability
 	ACLDenyUnknown                     // repo not in any capability → 403
 	ACLDenyUnmapped                    // repo known but endpoint not listed → 403
+	ACLMissingRepo
+	ACLInvalidQualifier
+	aclDenyQuery
 )
 
 // ACL matches GitHub API requests against
@@ -219,12 +224,79 @@ func (s endpointSegment) canName(resource string) bool {
 	return (s.placeholder && !s.number) || strings.EqualFold(s.literal, resource)
 }
 
-// check evaluates the ACL for the given method, cleaned path,
+// GitHubRequest describes the path to
+// forward and the repository references
+// found in a /gh request. Owner and Repo
+// come only from Path.
+type GitHubRequest struct {
+	Path       string
+	Owner      string
+	Repo       string
+	QueryRepos []string
+}
+
+// Check authorizes the same cleaned API path the proxy will forward.
+func (a *ACL) Check(method string, u *url.URL) (GitHubRequest, ACLDecision) {
+	r := GitHubRequest{
+		Path:       path.Clean(strings.TrimPrefix(u.Path, "/gh")),
+		QueryRepos: ghQueryRepos(u.Query()),
+	}
+	r.Owner, r.Repo = ghRepoPath(r.Path)
+	if r.Owner != "" {
+		return r, a.match(method, r.Path, r.Owner, r.Repo)
+	}
+	// For search, use the first repo
+	// qualifier to match the endpoint.
+	// The PAT scope governs access to the
+	// repositories in the query.
+	if len(r.QueryRepos) == 0 {
+		return r, ACLMissingRepo
+	}
+	owner, repo, _ := strings.Cut(r.QueryRepos[0], "/")
+	if owner == "" || repo == "" {
+		return r, ACLInvalidQualifier
+	}
+	if a.match(method, r.Path, strings.ToLower(owner), strings.ToLower(repo)) != ACLAllow {
+		return r, aclDenyQuery
+	}
+	return r, ACLAllow
+}
+
+func ghRepoPath(apiPath string) (owner, repo string) {
+	rest, ok := strings.CutPrefix(apiPath, "/repos/")
+	if !ok {
+		return "", ""
+	}
+	owner, rest, _ = strings.Cut(rest, "/")
+	repo, _, _ = strings.Cut(rest, "/")
+	if owner == "" || repo == "" {
+		return "", ""
+	}
+	return strings.ToLower(owner), strings.ToLower(repo)
+}
+
+// ghQueryRepos extracts all repo:owner/repo
+// references from the q query parameter.
+func ghQueryRepos(query url.Values) []string {
+	q := query.Get("q")
+	var repos []string
+	for token := range strings.FieldsSeq(q) {
+		if strings.HasPrefix(token, "repo:") {
+			candidate := token[len("repo:"):]
+			if strings.Contains(candidate, "/") {
+				repos = append(repos, candidate)
+			}
+		}
+	}
+	return repos
+}
+
+// match evaluates the ACL for the given method, cleaned path,
 // and owner/repo. It returns [ACLAllow] if a matching capability
 // exists, [ACLDenyUnknown] if the repo appears in no capability,
 // or [ACLDenyUnmapped] if the repo is known but the method+path
 // combination is not listed.
-func (a *ACL) Check(method, cleanPath, owner, repo string) ACLDecision {
+func (a *ACL) match(method, cleanPath, owner, repo string) ACLDecision {
 	cleanPath = path.Clean(cleanPath)
 	repoKnown := false
 	for _, c := range a.caps {
@@ -249,4 +321,12 @@ func (a *ACL) Check(method, cleanPath, owner, repo string) ACLDecision {
 		return ACLDenyUnknown
 	}
 	return ACLDenyUnmapped
+}
+
+// StripGitHubScopeHeaders removes metadata
+// exposing PAT scopes and client ID.
+func StripGitHubScopeHeaders(h http.Header) {
+	h.Del("X-OAuth-Scopes")
+	h.Del("X-OAuth-Client-Id")
+	h.Del("X-Accepted-OAuth-Scopes")
 }

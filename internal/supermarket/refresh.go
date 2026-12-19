@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"patel.codes/llm/internal/gerrit"
+	"patel.codes/llm/internal/security"
 )
 
 var errGoDiverged = errors.New("Gerrit head is not an ancestor of the upstream head")
@@ -169,7 +170,7 @@ func (r *goRefresher) fetchHead(ctx context.Context, remote, ref, cacheRef strin
 }
 
 func (r *goRefresher) git(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "http." + r.target + ".extraHeader=X-Gerrit-User: " + gerritHuman}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "http." + r.target + ".extraHeader=X-Gerrit-User: " + security.GerritHuman}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

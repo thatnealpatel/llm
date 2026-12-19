@@ -1,6 +1,7 @@
 package yfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +49,9 @@ func workspaceStore(home, mapped string) string {
 // HistoryStore returns the existing jj store keyed to this
 // exact directory.
 func HistoryStore(home, directory string) (string, error) {
+	// Don't clean interior components: .. after a symlink need
+	// not name its lexical parent.
+	directory = cmp.Or(strings.TrimRight(directory, "/"), "/")
 	repo := workspaceStore(home, directory)
 	info, err := os.Stat(filepath.Join(repo, ".jj"))
 	if err != nil {

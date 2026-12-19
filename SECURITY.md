@@ -65,9 +65,9 @@ permitted to communicate with.
 
 Trusted hosts MAY initiate communication
 with trusted hosts in any manner they want.
-Similarly, untrusted hosts MAY initiate any
-communication with untrusted hosts in any
-manner they want. 
+Untrusted hosts MAY initiate communication
+with untrusted hosts as permitted by the
+grants below.
 
 Trusted hosts MAY initiate connections to
 untrusted hosts on any port. Responses are

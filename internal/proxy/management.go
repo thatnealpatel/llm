@@ -83,7 +83,7 @@ func (h *codexEnrollmentHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	if r.Method == http.MethodGet {
 		exists := false
 		for _, relativePath := range config.Codex {
-			if _, err := privateSecretPath(h.secretsDir, relativePath); err == nil {
+			if _, err := security.ResolveCredentialPath(h.secretsDir, relativePath); err == nil {
 				exists = true
 				break
 			}
@@ -222,16 +222,10 @@ func writeNewSecret(path string, data []byte) error {
 func requireController(client *local.Client, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity, err := client.WhoIs(r.Context(), r.RemoteAddr)
-		if err != nil || identity == nil || identity.Node == nil {
+		if err != nil || !security.ControllerPeerAllowed(identity) {
 			http.Error(w, ErrControllerAuthorization.Error(), http.StatusForbidden)
 			return
 		}
-		for _, tag := range identity.Node.Tags {
-			if tag == security.TagPrivileged {
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-		http.Error(w, ErrControllerAuthorization.Error(), http.StatusForbidden)
+		next.ServeHTTP(w, r)
 	})
 }

@@ -25,6 +25,7 @@ type harnessContextData struct {
 	GerritProject  string
 	ProjectDir     string
 	InWorkspace    bool
+	AgentSubmit    bool
 	ShowLeanBuilds bool
 }
 
@@ -37,6 +38,7 @@ func HarnessContext(sessionDir, toolDir string, location yfs.ProjectLocation, ma
 		GerritProject: location.GerritProject,
 		ProjectDir:    location.Directory,
 		InWorkspace:   location.Workspace,
+		AgentSubmit:   main && location.AgentSubmit,
 	}
 	if main && toolDir != "" {
 		info, err := os.Stat(filepath.Join(toolDir, "lean-toolchain"))

@@ -40,19 +40,27 @@ func TestHarnessContextLocationRules(t *testing.T) {
 	if !strings.Contains(projectRules, "yah fs log -n 30 -r 'ancestors(trunk())'") {
 		t.Errorf("missing accepted history command in %q", projectRules)
 	}
+	if strings.Contains(mapped, "koa gerrit submit") {
+		t.Error("unexpected submission guidance for a human-reviewed project")
+	}
 	if strings.Contains(mapped, "flock") {
 		t.Error("unexpected Lean instructions without lean-toolchain")
 	}
+	projection.AgentSubmit = true
 	workspace := projection
 	workspace.Workspace = true
 	for _, tc := range []struct {
 		name     string
+		main     bool
 		root     string
 		location yfs.ProjectLocation
 		want     []string
 		absent   []string
 	}{
 		{
+			name: "AgentSubmit", main: true, root: projection.Directory, location: projection,
+			want: []string{"koa gerrit submit"},
+		}, {
 			name:     "Workspace",
 			root:     "/work/current",
 			location: workspace,
@@ -64,7 +72,7 @@ func TestHarnessContextLocationRules(t *testing.T) {
 				"`yah fs propose` uploads described commits",
 				"new patch set",
 			},
-			absent: []string{"thatnealpatel/", "every 15 seconds", "`yah fs checkout <num>`", "yah fs log", "flock"},
+			absent: []string{"koa gerrit submit", "thatnealpatel/", "every 15 seconds", "`yah fs checkout <num>`", "yah fs log", "flock"},
 		},
 		{
 			name:     "Unmapped",
@@ -74,7 +82,7 @@ func TestHarnessContextLocationRules(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := HarnessContext("/session", tc.root, tc.location, false)
+			got, err := HarnessContext("/session", tc.root, tc.location, tc.main)
 			if err != nil {
 				t.Fatalf("render harness context: %v", err)
 			}

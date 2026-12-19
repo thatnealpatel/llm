@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/views"
 )
 
@@ -86,5 +88,27 @@ func TestHostTags(t *testing.T) {
 		if got := HostHasSandboxTag(status); got != tc.sandbox {
 			t.Errorf("HostHasSandboxTag(%v) = %t, want %t", tc.tags, got, tc.sandbox)
 		}
+	}
+}
+
+func TestGenerationPeerAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		tags []string
+		want bool
+	}{
+		{[]string{TagProxy}, true},
+		{[]string{TagSupermarket}, false},
+		{[]string{TagProxy, TagSandbox}, false},
+		{[]string{TagProxy, TagMote}, false},
+		{[]string{TagProxy, TagInference}, false},
+		{[]string{TagProxy, TagForge}, false},
+	} {
+		peer := &apitype.WhoIsResponse{Node: &tailcfg.Node{Tags: tc.tags}}
+		if got := GenerationPeerAllowed(peer); got != tc.want {
+			t.Errorf("GenerationPeerAllowed(%v) = %t, want %t", tc.tags, got, tc.want)
+		}
+	}
+	if GenerationPeerAllowed(nil) || GenerationPeerAllowed(&apitype.WhoIsResponse{}) {
+		t.Error("accepted a generation without a node identity")
 	}
 }

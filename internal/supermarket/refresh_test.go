@@ -42,7 +42,7 @@ func TestChangedGoHeadsWithoutMaster(t *testing.T) {
 
 func TestGoHumanTransport(t *testing.T) {
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if got, want := req.Header.Get("X-Gerrit-User"), gerritHuman; got != want {
+		if got, want := req.Header.Get("X-Gerrit-User"), "Human"; got != want {
 			t.Errorf("identity = %q, want %q", got, want)
 		}
 		w.WriteHeader(http.StatusNoContent)

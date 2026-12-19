@@ -23,6 +23,23 @@ func TestFeedbackSlashAvailabilityAndBusyAdmission(t *testing.T) {
 }
 
 func TestFeedbackDraftSurvivesWatcherChat(t *testing.T) {
+	m := newOwnedTestModel(t, nil, nil, "session", "", Params{})
+	m.enterFeedback()
+	m.feedbackInput.SetValue("unsent draft")
+	announcement := submission{source: submitBrowser, text: "MAINTAINER left comments for you to address on CL 1"}
+	for _, want := range []SubmitKind{SubmitAccepted, SubmitQueued} {
+		next, _, got := m.reduceSubmission(announcement)
+		if got != want {
+			t.Fatalf("announcement admission = %v, want %v", got, want)
+		}
+		if next.overlay != overlayFeedback || next.feedbackInput.Value() != "unsent draft" {
+			t.Fatal("announcement disturbed feedback draft")
+		}
+		m = next
+	}
+}
+
+func TestFeedbackRequiresExplicitSubmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var submitted []string
 		s := newSession(nil, "session", "", Params{
@@ -52,16 +69,15 @@ func TestFeedbackDraftSurvivesWatcherChat(t *testing.T) {
 			t.Fatalf("open overlay = %q, want %q", got, want)
 		}
 
-		const announcement = "MAINTAINER left comments for you to address on CL 1"
-		if got, want := s.Submit(t.Context(), announcement), SubmitModalBusy; got != want {
-			t.Errorf("announcement admission = %v, want %v", got, want)
+		if got := s.Submit(t.Context(), "/feedback"); got != SubmitModalBusy {
+			t.Errorf("reopen over draft = %v, want SubmitModalBusy", got)
 		}
 		synctest.Wait()
 		if len(submitted) != 0 {
 			t.Errorf("feedback submitted before Enter = %q, want none", submitted)
 		}
 		if got, want := s.Live().Overlay, "feedback"; got != want {
-			t.Fatalf("overlay after announcement = %q, want %q", got, want)
+			t.Fatalf("overlay after command = %q, want %q", got, want)
 		}
 
 		s.program.Send(tea.KeyMsg{Type: tea.KeyEnter})

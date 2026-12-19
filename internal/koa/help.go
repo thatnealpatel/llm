@@ -19,6 +19,7 @@ var topics = []topic{
 	{"gerrit", "<verb> [args]", "Inspect and review changes on the Gerrit selected by KOA_GERRIT."},
 	{"gerrit abandon", "<change> [<message>]", "Abandon a change, optionally providing a reason."},
 	{"gerrit submit", "<change>", "Submit a change."},
+	{"gerrit search", "[-n <limit>] <query>", "Run a raw Gerrit query. The default limit is 25."},
 	{"gerrit view", "<change>", "Show change details and review comments."},
 	{"gerrit patch", "<change> [<patchset>]", "Print a patch. The default is the current patch set."},
 	{"gerrit comment", `<change> [<loc>] [-resolved] <message>
@@ -28,6 +29,7 @@ Replies inherit the parent comment's location. Use -resolved to mark a thread re
 <loc> is path, path:12, path:12-20, or /COMMIT_MSG:5 on the new side of the current patch set.
 -F posts one review from JSON Lines, one {"at":"<loc>","message":"..."} per line. Use - for stdin.`},
 	{"issue", "<verb> [args]", "Read and update GitHub issues via tag:yah-proxy."},
+	{"issue search", "<query>", "Run a raw GitHub issue search query."},
 	{"issue view", "<owner/repo> <num>", "Show a GitHub issue as JSON."},
 	{"issue create", "<owner/repo> -title <t> [-body <b>|-file <f>] [-label <l>]", "Create an issue. Supply the body inline or from a file and separate labels with commas."},
 	{"issue edit", "<owner/repo> <num> [-title <t>] [-body <b>]", "Replace the title, body, or both."},
@@ -39,9 +41,6 @@ Replies inherit the parent comment's location. Use -resolved to mark a thread re
 	{"gomote", "<verb> [args]", "Work with upstream Go builders via tag:yah-proxy."},
 	{"gomote list", "", "List available Go builders."},
 	{"gomote create", "BUILDER", "Create a builder and print its tailscaled:// URL."},
-	{"search", "<verb> [args]", "Search Gerrit changes or GitHub issues."},
-	{"search cls", "[-n <limit>] <query>", "Run a raw Gerrit query. The default limit is 25."},
-	{"search issues", "<query>", "Run a raw GitHub issue search query."},
 	{"oeis", "<verb> [args]", "Look up integer sequences via tag:yah-supermarket."},
 	{"oeis show", "<AXXXXXX>", "Show an OEIS entry by sequence ID."},
 	{"oeis search", "<query>", "Search OEIS by text."},
@@ -133,7 +132,7 @@ Commands:
 			if name == "gomote" || strings.HasPrefix(name, "gomote ") {
 				b.WriteString(gomoteHelp)
 			}
-			if name == "gerrit" || strings.HasPrefix(name, "gerrit ") || name == "search cls" {
+			if name == "gerrit" || strings.HasPrefix(name, "gerrit ") {
 				b.WriteString(gerritHelp)
 			}
 		}

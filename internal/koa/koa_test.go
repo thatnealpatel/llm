@@ -85,7 +85,7 @@ func TestRunGerritSearchRouting(t *testing.T) {
 				Stderr:    io.Discard,
 				Gerrit:    tt.target,
 			}
-			if err := Run(t.Context(), env, []string{"search", "cls", "-n", "7", "status:open"}); err != nil {
+			if err := Run(t.Context(), env, []string{"gerrit", "search", "-n", "7", "status:open"}); err != nil {
 				t.Fatalf("search: %v", err)
 			}
 			if got, want := len(tr.requests), 1; got != want {
@@ -181,8 +181,8 @@ func TestRunChangeView(t *testing.T) {
 
 func TestRunGerritDispatchErrors(t *testing.T) {
 	for _, target := range []string{"go", "invalid"} {
-		for _, command := range [][]string{{"gerrit", "abandon", "123"}, {"gerrit", "submit", "123"}, {"gerrit", "comment", "123", "-F", "-"}, {"gerrit", "view", "123"}, {"gerrit", "patch", "123"}, {"search", "cls", "status:open"}} {
-			if target == "go" && (command[1] == "view" || command[1] == "patch" || command[1] == "cls") {
+		for _, command := range [][]string{{"gerrit", "abandon", "123"}, {"gerrit", "submit", "123"}, {"gerrit", "comment", "123", "-F", "-"}, {"gerrit", "view", "123"}, {"gerrit", "patch", "123"}, {"gerrit", "search", "status:open"}} {
+			if target == "go" && (command[1] == "view" || command[1] == "patch" || command[1] == "search") {
 				continue
 			}
 			t.Run(target+command[0]+command[1], func(t *testing.T) {

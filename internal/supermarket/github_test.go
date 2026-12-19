@@ -278,7 +278,7 @@ func issueMentionTestServer(t *testing.T, script []issueMentionStep) (func() *cl
 		}
 		switch r.Host {
 		case "127.0.0.1:8081":
-			if got, want := r.Header.Get("X-Gerrit-User"), gerritAgent; got != want {
+			if got, want := r.Header.Get("X-Gerrit-User"), "Agent"; got != want {
 				t.Errorf("Gerrit identity got %q, want %q", got, want)
 			}
 		case "100.64.0.7:9001":

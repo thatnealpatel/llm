@@ -73,20 +73,20 @@ func (p *proxy) pollCodexQuotas(ctx context.Context) {
 }
 
 func (p *proxy) refreshCodexQuota(ctx context.Context, name string, auth *codex.Auth) {
-	ctx, cancel := context.WithTimeout(ctx, codexQuotaRefreshTimeout)
+	fetchCtx, cancel := context.WithTimeout(ctx, codexQuotaRefreshTimeout)
 	defer cancel()
-	primary, secondary, err := fetchCodexQuota(ctx, auth, p.client)
+	primary, secondary, err := fetchCodexQuota(fetchCtx, auth, p.client)
 	observed := time.Now().UTC()
 	p.codexMu.Lock()
-	defer p.codexMu.Unlock()
+	previous := p.codexQuotas[name]
 	if p.codexQuotas == nil {
 		p.codexQuotas = make(map[string]CodexQuotaSnapshot)
 	}
 	if err != nil {
-		snapshot := p.codexQuotas[name]
 		message := err.Error()
-		snapshot.LastError = &message
-		p.codexQuotas[name] = snapshot
+		previous.LastError = &message
+		p.codexQuotas[name] = previous
+		p.codexMu.Unlock()
 		return
 	}
 	p.codexQuotas[name] = CodexQuotaSnapshot{
@@ -94,6 +94,34 @@ func (p *proxy) refreshCodexQuota(ctx context.Context, name string, auth *codex.
 		Primary:    primary,
 		Secondary:  secondary,
 	}
+	p.codexMu.Unlock()
+
+	if p.telegramToken == "" || p.telegramChatID == 0 {
+		return
+	}
+	var windows string
+	primaryReset := quotaReset(previous.Primary, primary)
+	secondaryReset := quotaReset(previous.Secondary, secondary)
+	switch {
+	case primaryReset && secondaryReset:
+		windows = "both quotas"
+	case primaryReset:
+		windows = "primary quota"
+	case secondaryReset:
+		windows = "secondary quota"
+	default:
+		return
+	}
+	if !p.sendTelegram(ctx, "Codex "+name+": "+windows+" reset to 0%.") {
+		p.logger.Warn("Codex quota reset notification failed", "account", name)
+	}
+}
+
+// quotaReset reports a transition from positive
+// usage to zero.
+func quotaReset(before, after *CodexQuotaWindow) bool {
+	return before != nil && before.UsedPercent != nil && *before.UsedPercent > 0 &&
+		after != nil && after.UsedPercent != nil && *after.UsedPercent == 0
 }
 
 func fetchCodexQuota(ctx context.Context, auth *codex.Auth, client *http.Client) (*CodexQuotaWindow, *CodexQuotaWindow, error) {

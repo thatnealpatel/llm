@@ -12,10 +12,14 @@ import (
 	"testing"
 )
 
+func unexpectedSessionEnd(id string) error {
+	return errors.New("unexpected SessionEnd for " + id)
+}
+
 func runHook(t *testing.T, event string) map[string]any {
 	t.Helper()
 	var stdout strings.Builder
-	if err := Hook(strings.NewReader(`{"hook_event_name":"`+event+`","session_id":"s"}`), &stdout, nil); err != nil {
+	if err := Hook(strings.NewReader(`{"hook_event_name":"`+event+`","session_id":"s"}`), &stdout, unexpectedSessionEnd); err != nil {
 		t.Fatalf("%s hook: %v", event, err)
 	}
 	if stdout.Len() == 0 {
@@ -76,10 +80,7 @@ func TestInbox(t *testing.T) {
 	if output := runHook(t, "Stop"); output != nil {
 		t.Errorf("closed Stop output = %v, want none", output)
 	}
-	if err := Hook(strings.NewReader(`{"hook_event_name":"SessionEnd"}`), &strings.Builder{}, nil); err == nil {
-		t.Error("SessionEnd succeeded without a handler")
-	}
-	if err := Hook(strings.NewReader(`{"hook_event_name":"PreToolUse"}`), &strings.Builder{}, nil); err == nil {
+	if err := Hook(strings.NewReader(`{"hook_event_name":"PreToolUse"}`), &strings.Builder{}, unexpectedSessionEnd); err == nil {
 		t.Error("PreToolUse hook succeeded, want unsupported event")
 	}
 }

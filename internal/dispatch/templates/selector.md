@@ -25,6 +25,11 @@ not defaults. The available models, tools, and
 recursion describe what the launcher permits, not
 what the worker needs.
 
+Native Claude workers return only a final response.
+If the parent needs interim reports, choose a hosted
+worker. If native Claude is also required, report the
+unmet requirement.
+
 Use Bash to list, search, and read curated library
 text in the working directory. Do not modify files,
 launch agents, or inspect evidence, session or

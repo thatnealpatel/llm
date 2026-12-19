@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -2186,7 +2187,7 @@ func validateDispatchBaseline(b *DispatchBaseline, session string) error {
 	if b.EffortSelector != dispatch.EffortInherit && string(b.EffortSelector) != string(b.RequestedEffort) {
 		return invalidf("requested effort does not match selector")
 	}
-	if b.Claude == nil && !sortedTools(b.Tools) {
+	if b.Claude == nil && !validTools(b.Tools) {
 		return invalidf("baseline tools are invalid")
 	}
 	if !filepath.IsAbs(b.Directory) {
@@ -2245,26 +2246,17 @@ func validNudge(e NudgeEmission, text string, seq uint64) error {
 	return nil
 }
 
-func sortedTools(tools []string) bool {
+var toolNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func validTools(tools []string) bool {
 	last := ""
 	for _, tool := range tools {
-		if !validToolName(tool) || tool <= last {
+		if !toolNameRE.MatchString(tool) || tool <= last {
 			return false
 		}
 		last = tool
 	}
-	return len(tools) > 0 && slices.Contains(tools, "tool_yield")
-}
-func validToolName(s string) bool {
-	if s == "" || len(s) > 64 || s[0] < 'a' || s[0] > 'z' {
-		return false
-	}
-	for _, c := range s[1:] {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
-			return false
-		}
-	}
-	return true
+	return slices.Contains(tools, "tool_yield")
 }
 
 func validIdentifier(s string) bool {

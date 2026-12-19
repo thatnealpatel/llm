@@ -45,10 +45,11 @@ type NamedFragment struct {
 }
 
 var (
-	// YahTagTemplate defines the shared
-	// "yah_tags" prompt fragment.
-	//go:embed templates/yah_tags.md
-	YahTagTemplate string
+	// SharedTemplates defines prompt
+	// fragments shared by hosted agents
+	// and native Claude workers.
+	//go:embed templates/shared.md
+	SharedTemplates string
 
 	//go:embed templates/runtime.md
 	runtimePromptRaw string
@@ -98,7 +99,7 @@ func mustRuntimeTemplate(name, source string) *template.Template {
 	tmpl := template.New(name).Option("missingkey=error")
 	tmpl = template.Must(tmpl.Parse(source))
 	tmpl = template.Must(tmpl.Parse(runtimePromptRaw))
-	return template.Must(tmpl.Parse(YahTagTemplate))
+	return template.Must(tmpl.Parse(SharedTemplates))
 }
 
 type mainTemplateData struct {

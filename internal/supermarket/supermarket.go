@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -152,8 +151,8 @@ func Run(ctx context.Context) (runErr error) {
 	client := new(http.Client)
 	h := newHandlers(store, &live, logger, sse, client)
 	background.Go(func() { newCLWatcher(localClient, logger, config).run(ctx) })
-	srv.TrustedMux.Handle("/gerrit/", h.gerritProxy(gerritHuman))
-	srv.UntrustedMux.Handle("/gerrit/", h.gerritProxy(gerritAgent))
+	srv.TrustedMux.Handle("/gerrit/", h.gerritProxy(security.GerritHuman))
+	srv.UntrustedMux.Handle("/gerrit/", h.gerritProxy(security.GerritAgent))
 	srv.UntrustedMux.HandleFunc("POST /logs", h.serveLogs)
 	srv.UntrustedMux.HandleFunc("POST /logs/query", h.serveLogQuery)
 	h.routeDeposits(srv.UntrustedMux)
@@ -304,14 +303,14 @@ const (
 func newHandlers(store *Store, stores *atomic.Pointer[Stores], logger *slog.Logger, sse *Broadcaster, client *http.Client) *handlers {
 	localClient := new(local.Client)
 	whois := func(ctx context.Context, addr string) (string, error) {
-		return yetwork.Whois(ctx, localClient, addr)
+		return security.Whois(ctx, localClient, addr)
 	}
 	authorizeProxy := func(ctx context.Context, addr string) (bool, error) {
 		peer, err := localClient.WhoIs(ctx, addr)
 		if err != nil {
 			return false, err
 		}
-		return peer.Node != nil && slices.Contains(peer.Node.Tags, security.TagProxy), nil
+		return security.GenerationPeerAllowed(peer), nil
 	}
 
 	return &handlers{

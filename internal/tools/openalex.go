@@ -26,7 +26,6 @@ import (
 const (
 	OpenAlexName          = "tool_openalex"
 	openAlexDescription   = "Search scholarly metadata, look up works, and explore indexed references or citers through OpenAlex."
-	openAlexMaxResponse   = 1 << 20
 	openAlexTimeout       = 30 * time.Second
 	openAlexResultCount   = 5
 	openAlexAuthorLimit   = 8
@@ -433,7 +432,7 @@ func (c *openAlexCall) request(ctx context.Context, path string, params url.Valu
 		}
 		return nil, openAlexStatusError(resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
-	body, err := security.ReadAllLimited(resp.Body, openAlexMaxResponse)
+	body, err := security.ReadOpenAlexResponse(resp)
 	if err != nil {
 		c.log(resp.StatusCode, cost, nil, requestID)
 		return nil, fmt.Errorf("openalex: %w: %w", errOpenAlexResponse, err)
@@ -770,7 +769,7 @@ func reconstructOpenAlexAbstract(raw jsontext.Value) (string, string) {
 }
 
 func validateOpenAlexURL(path string, params url.Values) error {
-	upstream := "https://api.openalex.org/" + path
+	upstream := security.OpenAlexBase + "/" + path
 	if query := params.Encode(); query != "" {
 		upstream += "?" + query
 	}

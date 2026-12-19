@@ -1364,7 +1364,7 @@ func subagentSchema() *tools.Parameters {
 	return &tools.Parameters{
 		Properties: map[string]tools.Property{
 			"slug":            {Type: "string", Description: "A 1-64 character ASCII identifier. Start with a letter or digit; remaining characters may also use '.', '_', or '-'."},
-			"intent":          {Type: "string", Description: "Context and execution requirements addressed to the selector, which cannot see conversation history. Required and nonblank for new launches. Include explicit model or role requirements here. On resume it may be omitted; original selection is retained."},
+			"intent":          {Type: "string", Description: "Context and execution requirements addressed to the selector, which cannot see conversation history. Required and nonblank for new launches. Include explicit model or role requirements here. On resume it may be omitted; original selection is retained. Model selectors: " + strings.Join(dispatch.ModelStrings(), ", ")},
 			"message":         {Type: "string", Description: "The task objective, context, constraints, and desired deliverable. With resume=false, this is the separate assignment message; with resume=true, this is the additive continuation instruction after restored history."},
 			"resume":          {Type: "boolean", Description: "Resume the newest recorded direct child with this slug in the current session. When false or omitted, the call is a new launch and requires intent and directory."},
 			"directory":       {Type: "string", Description: "Required when resume is false: existing caller-prepared directory for the new child; the call is rejected without it. Relative paths resolve from your tool directory. Forbidden when resuming: resume uses the persisted directory on this host."},

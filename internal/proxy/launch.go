@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +25,7 @@ func (p *proxy) launchHosts(ctx context.Context) (map[string]string, error) {
 	}
 	hosts := make(map[string]string)
 	for _, peer := range status.Peer {
-		if peer == nil || !peer.Online || peer.Tags == nil || !slices.Contains(peer.Tags.AsSlice(), security.TagSandbox) {
+		if !security.LaunchHostAllowed(peer) || !peer.Online {
 			continue
 		}
 		name, _, _ := strings.Cut(peer.DNSName, ".")

@@ -2529,7 +2529,8 @@ func (m model) reduceSubmission(in submission) (model, tea.Cmd, SubmitKind) {
 		cmd, _ := m.updateFeedback(tea.KeyMsg{Type: tea.KeyEnter})
 		return m, cmd, SubmitCommand
 	}
-	if in.source != submitTerminal && m.overlay != overlayNone {
+	feedbackChat := m.overlay == overlayFeedback && !strings.HasPrefix(text, "/")
+	if in.source != submitTerminal && m.overlay != overlayNone && !feedbackChat {
 		return m, nil, SubmitModalBusy
 	}
 	privateInput := strings.TrimLeftFunc(in.text, unicode.IsSpace)

@@ -107,7 +107,7 @@ func run(ctx context.Context, env *Env, name string, rest []string) error {
 	noun, verb, _ := strings.Cut(name, " ")
 	k := &koa{env: env, bases: map[string]string{}}
 	switch name {
-	case "gerrit abandon", "gerrit comment", "gerrit submit", "gerrit view", "gerrit patch", "search cls":
+	case "gerrit abandon", "gerrit comment", "gerrit submit", "gerrit view", "gerrit patch", "gerrit search":
 		switch env.Gerrit {
 		case "", "supermarket":
 		case "go":
@@ -131,12 +131,16 @@ func run(ctx context.Context, env *Env, name string, rest []string) error {
 		return k.clAbandon(ctx, rest)
 	case "gerrit submit":
 		return k.clSubmit(ctx, rest)
+	case "gerrit search":
+		return k.searchCLs(ctx, rest)
 	case "gerrit view":
 		return k.clView(ctx, rest)
 	case "gerrit patch":
 		return k.clPatch(ctx, rest)
 	case "gerrit comment":
 		return k.clComment(ctx, rest)
+	case "issue search":
+		return k.searchIssues(ctx, rest)
 	case "issue view":
 		return k.issueView(ctx, rest)
 	case "issue create":
@@ -153,10 +157,6 @@ func run(ctx context.Context, env *Env, name string, rest []string) error {
 		return k.labelList(ctx, rest)
 	case "gomote create", "gomote list":
 		return k.gomote(ctx, verb, rest)
-	case "search cls":
-		return k.searchCLs(ctx, rest)
-	case "search issues":
-		return k.searchIssues(ctx, rest)
 	case "oeis show", "oeis search", "oeis match":
 		return k.retrieve(ctx, noun, security.PathOeis, verb, rest)
 	case "erdos list", "erdos search":

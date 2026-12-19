@@ -113,6 +113,7 @@ type ProjectLocation struct {
 	Enrolled      bool
 	Directory     string
 	GerritProject string
+	AgentSubmit   bool
 	Workspace     bool
 }
 

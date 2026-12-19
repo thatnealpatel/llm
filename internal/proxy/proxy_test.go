@@ -219,62 +219,6 @@ func (r *terminalErrorReadCloser) Read(p []byte) (int, error) {
 
 func (r *terminalErrorReadCloser) Close() error { return r.closeErr }
 
-func TestGHOwnerRepoExtraction(t *testing.T) {
-	tests := []struct {
-		name      string
-		path      string
-		wantOwner string
-		wantRepo  string
-	}{
-		{"repos path", "/repos/owner/repo/issues", "owner", "repo"},
-		{"repos path no trailing", "/repos/owner/repo", "owner", "repo"},
-		{"repos path deep", "/repos/owner/repo/issues/1/comments", "owner", "repo"},
-		{"no repo", "/users/me", "", ""},
-		{"repos no slash", "/repos/owner", "", ""},
-		{"search path", "/search/issues", "", ""},
-		{"case normalized", "/repos/Owner/Repo/issues", "owner", "repo"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotOwner, gotRepo := ghRepoPath(tt.path)
-			if gotOwner != tt.wantOwner {
-				t.Errorf("owner = %q, want %q", gotOwner, tt.wantOwner)
-			}
-			if gotRepo != tt.wantRepo {
-				t.Errorf("repo = %q, want %q", gotRepo, tt.wantRepo)
-			}
-		})
-	}
-}
-
-func TestGHQueryRepoExtraction(t *testing.T) {
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
-		{"single repo", "q=is:issue+repo:owner/repo", []string{"owner/repo"}},
-		{"multiple tokens", "q=is:open+repo:foo/bar+label:bug", []string{"foo/bar"}},
-		{"two repos", "q=repo:a/b+repo:c/d", []string{"a/b", "c/d"}},
-		{"no repo", "q=is:issue", nil},
-		{"empty query", "", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			q, _ := url.ParseQuery(tt.query)
-			got := ghQueryRepos(q)
-			if len(got) != len(tt.want) {
-				t.Fatalf("ghQueryRepos = %v, want %v", got, tt.want)
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					t.Errorf("ghQueryRepos[%d] = %q, want %q", i, got[i], tt.want[i])
-				}
-			}
-		})
-	}
-}
-
 // newGHTestProxy builds a proxy with /gh wired to a fake GitHub API server.
 func newGHTestProxy(t *testing.T, ghUpstream *httptest.Server, aclTOML string) *proxy {
 	t.Helper()
@@ -1164,8 +1108,8 @@ func TestGHSearchQueryExtraction(t *testing.T) {
 	if gotPath != "/search/issues" {
 		t.Errorf("upstream path = %q, want %q", gotPath, "/search/issues")
 	}
-	if gotQuery == "" {
-		t.Errorf("upstream query is empty, want non-empty")
+	if want := r.URL.RawQuery; gotQuery != want {
+		t.Errorf("upstream query = %q, want %q", gotQuery, want)
 	}
 }
 
@@ -1249,7 +1193,8 @@ func TestLoadConfiguredGitHub(t *testing.T) {
 		if cfg.acl == nil {
 			t.Fatalf("acl = nil, want non-nil")
 		}
-		if got, want := cfg.acl.Check(http.MethodGet, "/repos/a/b/issues", "a", "b"), security.ACLAllow; got != want {
+		_, got := cfg.acl.Check(http.MethodGet, &url.URL{Path: "/gh/repos/a/b/issues"})
+		if want := security.ACLAllow; got != want {
 			t.Errorf("ACL decision = %d, want %d", got, want)
 		}
 	})
@@ -1367,7 +1312,7 @@ func TestGHResponseHeadersStripped(t *testing.T) {
 	if got, want := w.Code, http.StatusOK; got != want {
 		t.Fatalf("status = %d, want %d", got, want)
 	}
-	for _, h := range ghScopeHeaders {
+	for _, h := range []string{"X-OAuth-Scopes", "X-OAuth-Client-Id", "X-Accepted-OAuth-Scopes"} {
 		if got := w.Header().Get(h); got != "" {
 			t.Errorf("response contains %s = %q, want stripped", h, got)
 		}
@@ -1733,8 +1678,8 @@ func TestNewConfiguredProxyLoadsOpenRouterHostKeys(t *testing.T) {
 		{"designated-other.tailnet", "sk-or-default"},
 		{"broken.tailnet", ""},
 	} {
-		if got := p.openRouterKeyForPeer(tt.peer); got != tt.want {
-			t.Errorf("openRouterKeyForPeer(%q) = %q, want %q", tt.peer, got, tt.want)
+		if got := security.OpenRouterKeyForPeer(tt.peer, p.orHostKeys, p.orKey); got != tt.want {
+			t.Errorf("OpenRouterKeyForPeer(%q) = %q, want %q", tt.peer, got, tt.want)
 		}
 	}
 }
@@ -2786,13 +2731,13 @@ func TestOpenAlexFilterQueryBoundaries(t *testing.T) {
 
 func TestOpenAlexEncodedURLLimit(t *testing.T) {
 	p := newOpenAlexProxy(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := len(openAlexBase + r.URL.RequestURI()); got > 4094 {
+		if got := len(security.OpenAlexBase + r.URL.RequestURI()); got > 4094 {
 			t.Errorf("URL bytes = %d, want at most 4094", got)
 		}
 		fmt.Fprint(w, `{}`)
 	}), "key")
 	baseQuery := url.Values{"filter": {"doi:https://doi.org/10.1234/a"}, "per_page": {"5"}}
-	baseLength := len(openAlexBase + "/works?" + baseQuery.Encode())
+	baseLength := len(security.OpenAlexBase + "/works?" + baseQuery.Encode())
 	for _, length := range []int{4094, 4095} {
 		t.Run(strconv.Itoa(length), func(t *testing.T) {
 			query := url.Values{"filter": {baseQuery.Get("filter") + strings.Repeat("x", length-baseLength)}, "per_page": {"5"}}
@@ -2810,6 +2755,12 @@ func TestOpenAlexEncodedURLLimit(t *testing.T) {
 }
 
 func TestOpenAlexRedirectResponseCaps(t *testing.T) {
+	// At the limit the proxy must follow the
+	// redirect. One extra byte on either hop
+	// must stop it before it forwards the
+	// response.
+	const limit = 100 << 20
+	body := make([]byte, limit+1)
 	for _, oversizedPath := range []string{"/works/W1", "/works/W2"} {
 		t.Run(strings.TrimPrefix(oversizedPath, "/works/"), func(t *testing.T) {
 			var calls atomic.Int64
@@ -2819,10 +2770,12 @@ func TestOpenAlexRedirectResponseCaps(t *testing.T) {
 					w.Header().Set("Location", "/works/W2")
 					w.WriteHeader(http.StatusPermanentRedirect)
 				}
+				n := limit
 				if r.URL.Path == oversizedPath {
-					if _, err := w.Write(bytes.Repeat([]byte("x"), 1<<20+1)); err != nil {
-						t.Errorf("write response: %v", err)
-					}
+					n++
+				}
+				if _, err := w.Write(body[:n]); err != nil {
+					t.Errorf("write response: %v", err)
 				}
 			}), "key")
 			w := httptest.NewRecorder()
@@ -2888,23 +2841,6 @@ func boolInt64(value bool) int64 {
 		return 1
 	}
 	return 0
-}
-
-func TestOpenAlexCapsResponse(t *testing.T) {
-	p := newOpenAlexProxy(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := w.Write(bytes.Repeat([]byte("x"), 1<<20+1)); err != nil {
-			t.Errorf("write response: %v", err)
-		}
-	}), "key")
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, openAlexEndpoint("graph"), nil)
-	w := httptest.NewRecorder()
-	p.servePeer(w, r, "sandbox-1")
-	if got, want := w.Code, http.StatusBadGateway; got != want {
-		t.Errorf("status = %d, want %d", got, want)
-	}
-	if got := w.Body.Len(); got >= 1<<20 {
-		t.Errorf("body bytes = %d, want less than %d", got, 1<<20)
-	}
 }
 
 func TestOpenAlexRelaysSafeHeadersAndStatuses(t *testing.T) {

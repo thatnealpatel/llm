@@ -2,6 +2,9 @@ package security
 
 import (
 	"encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -96,5 +99,15 @@ func TestApplyOpenRouterPolicyRejectsAmbiguousDocuments(t *testing.T) {
 				t.Errorf("ApplyOpenRouterPolicy = %s, want error", out)
 			}
 		})
+	}
+}
+
+func TestResolveCredentialPathRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "key")); err != nil {
+		t.Fatalf("create credential symlink: %v", err)
+	}
+	if _, err := ResolveCredentialPath(root, "key"); !errors.Is(err, ErrProxyConfig) {
+		t.Errorf("ResolveCredentialPath error = %v, want %v", err, ErrProxyConfig)
 	}
 }

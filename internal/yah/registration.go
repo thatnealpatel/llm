@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 
+	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
@@ -25,7 +26,7 @@ func setupSessionRegistration(ctx context.Context, params *sessionRegistrationPa
 	runtime.SetBlockProfileRate(1_000_000)
 	runtime.SetMutexProfileFraction(100)
 
-	ip, hostname, err := yetwork.WaitSelf(ctx, new(local.Client))
+	ip, hostname, err := security.WaitSelf(ctx, new(local.Client))
 	if err != nil {
 		return nil, "", fmt.Errorf("session registration: resolve tailscale self: %w", err)
 	}

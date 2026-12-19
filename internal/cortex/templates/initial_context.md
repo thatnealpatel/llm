@@ -26,6 +26,17 @@ files stay.
 - Run `yah fs workspace` to change the project or
   `yah fs checkout <num>` to revise an existing change.
 {{- end}}
+{{- if .AgentSubmit}}
+
+**Own your CLs on this project's default branch.**
+Honor proposal-only requests and other USER limits. Otherwise,
+follow project review requirements, address feedback, rebase as
+needed, and upload new patch sets. Submit with
+`koa gerrit submit <change>` and verify the merge. Abandon
+superseded CLs with a reason.
+Find this session's open CLs with
+`koa gerrit search "comment:$YAH_SESSION status:open"`, not `owner:self`.
+{{- end}}
 {{- end}}
 {{- if .YFSEnrolled}}
 
@@ -51,9 +62,9 @@ If this project uses Mathlib and its cache is cold, run
 `lake exe cache get` first.
 Don't copy or link `.lake/` between checkouts.
 
-When configuring artifact reuse in projects we maintain,
-put these settings before the first table in `lakefile.toml`.
-Respect explicit opt-outs. Keep unrelated edits out of the patch.
+When changing a Lean project we maintain with a `lakefile.toml`,
+add any missing settings below before the first table.
+Respect explicit opt-outs.
 
 ```toml
 enableArtifactCache = true
@@ -72,10 +83,8 @@ flock .lake/lockfile lake exe cache get
 flock .lake/lockfile lake build
 ```
 
-If the accepted tip sets `enableArtifactCache = true`,
-warm shared targets there for workers using the same
-host and toolchain. Don't start worker builds until warming
-finishes. They don't wait on the project lock. Rebuild
-there after Lean changes land.
+If `enableArtifactCache = true` and the cache is cold,
+build shared targets once before dispatching parallel
+workers on the same host and toolchain.
 {{- end}}
 {{- end}}

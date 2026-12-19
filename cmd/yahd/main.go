@@ -18,7 +18,6 @@ import (
 	"patel.codes/llm/internal/debug"
 	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/yahd"
-	"patel.codes/llm/internal/yetwork"
 	"tailscale.com/client/local"
 )
 
@@ -75,7 +74,7 @@ func run(ctx context.Context, args []string) error {
 	if !slices.Equal(roles, configured) {
 		return fmt.Errorf("configured roles %v do not match local tailnet roles %v", configured, roles)
 	}
-	ip, _, err := yetwork.Self(ctx, client)
+	ip, _, err := security.Self(ctx, client)
 	if err != nil {
 		return err
 	}

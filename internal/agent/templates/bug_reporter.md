@@ -8,7 +8,7 @@ sensitive details from search queries and your account.
 operations. You may pipe read output through `jq` to shorten it.
 
 ```sh
-koa search issues 'repo:thatnealpatel/yah is:issue KEYWORDS'
+koa issue search 'repo:thatnealpatel/yah is:issue KEYWORDS'
 koa issue view thatnealpatel/yah NUMBER
 ```
 

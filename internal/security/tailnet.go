@@ -1,4 +1,4 @@
-package yetwork
+package security
 
 import (
 	"context"
@@ -19,11 +19,7 @@ var (
 	errNoTailscaleIP  = errors.New("no tailscale IP on local node")
 )
 
-// Whois resolves addr to the peer's bare host label as the tailnet names the
-// node ([tailcfg.Node.Name], the MagicDNS FQDN), never the node's self-declared
-// Hostinfo hostname, which the node can influence. [local.ErrPeerNotFound] is
-// returned when the peer is unknown; [errNoNodeIdentity] when the node carries
-// no tailnet name.
+// Whois returns the first DNS label of the peer identified by [WhoisFQDN].
 func Whois(ctx context.Context, client *local.Client, addr string) (string, error) {
 	name, err := WhoisFQDN(ctx, client, addr)
 	if err != nil {
@@ -33,6 +29,9 @@ func Whois(ctx context.Context, client *local.Client, addr string) (string, erro
 	return label, nil
 }
 
+// WhoisFQDN returns the peer's tailnet-assigned DNS name without a trailing
+// dot. Never use the peer's self-declared hostname for authorization. Unnamed
+// peers have no usable identity.
 func WhoisFQDN(ctx context.Context, client *local.Client, addr string) (string, error) {
 	resp, err := client.WhoIs(ctx, addr)
 	if err != nil {
@@ -58,6 +57,7 @@ func Self(ctx context.Context, client *local.Client) (netip.Addr, string, error)
 	return selfAddr(st)
 }
 
+// WaitSelf retries Self for up to a minute while Tailscale starts.
 func WaitSelf(ctx context.Context, client *local.Client) (ip netip.Addr, hostname string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"patel.codes/llm/internal/security"
 	"patel.codes/llm/internal/yetwork"
@@ -16,24 +15,17 @@ import (
 func (w *clWatcher) publishHumanMerge(ctx context.Context, cl watchedCL, target string) error {
 	ctx, cancel := context.WithTimeout(ctx, w.config.Publish.timeout)
 	defer cancel()
-	var detail struct {
-		Project    string `json:"project"`
-		Status     string `json:"status"`
-		FullBranch string `json:"full_branch"`
-		Submitter  struct {
-			Username string `json:"username"`
-		} `json:"submitter"`
-	}
+	var detail security.PublishChange
 	options := url.Values{"o": {"DETAILED_ACCOUNTS"}}
 	if err := w.get(ctx, fmt.Sprintf("/gerrit/a/changes/%d", cl.Number), options, &detail); err != nil {
 		return err
 	}
-	if detail.Submitter.Username != gerritHuman {
-		return nil
-	}
-	branch, head := strings.CutPrefix(detail.FullBranch, "refs/heads/")
-	if detail.Project != cl.Project || detail.Status != "MERGED" || !head || branch == "" {
+	branch, consistent := detail.PublishBranch(cl.Project)
+	if !consistent {
 		return fmt.Errorf("inconsistent merged change details for CL %d", cl.Number)
+	}
+	if branch == "" {
+		return nil
 	}
 	body, err := json.Marshal(security.PublishRequest{
 		Project: cl.Project,

@@ -415,3 +415,51 @@ func TestCodexEnrollmentServesQuota(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexQuotaResetNotification(t *testing.T) {
+	usage := make(chan string, 1)
+	messages := make(chan string, 8)
+	p := newQuotaTestProxy(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "chatgpt.com" {
+			io.WriteString(w, <-usage)
+			return
+		}
+		var payload struct {
+			Message struct {
+				Markdown string `json:"markdown"`
+			} `json:"rich_message"`
+		}
+		if err := json.UnmarshalRead(r.Body, &payload); err != nil {
+			t.Error(err)
+		}
+		messages <- payload.Message.Markdown
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	p.telegramToken, p.telegramChatID = "token", 123
+	p.registerCodexAccount("primary", writeCodexCredentials(t))
+	auth := p.codexAuthForPeer("")
+	const (
+		used = `{"rate_limit":{"primary_window":{"used_percent":20},"secondary_window":{"used_percent":5}}}`
+		zero = `{"rate_limit":{"primary_window":{"used_percent":0},"secondary_window":{"used_percent":0}}}`
+	)
+	for _, step := range []struct{ account, body, want string }{
+		{"a", used, ""},
+		{"b", zero, ""},
+		{"a", `{"rate_limit":{"primary_window":{"used_percent":0},"secondary_window":{"used_percent":5}}}`, "Codex a: primary quota reset to 0%."},
+		{"a", zero, "Codex a: secondary quota reset to 0%."},
+		{"a", zero, ""},
+		{"b", used, ""},
+		{"b", zero, "Codex b: both quotas reset to 0%."},
+	} {
+		usage <- step.body
+		p.refreshCodexQuota(t.Context(), step.account, auth)
+		var got string
+		select {
+		case got = <-messages:
+		default:
+		}
+		if got != step.want || len(messages) != 0 {
+			t.Fatalf("account %s: got %q and %d extra messages, want %q", step.account, got, len(messages), step.want)
+		}
+	}
+}

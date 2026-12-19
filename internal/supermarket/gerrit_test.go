@@ -30,12 +30,12 @@ func TestGerritProxyScrubsHeaders(t *testing.T) {
 	}{
 		{
 			name:            "PrivilegedHuman",
-			identity:        gerritHuman,
+			identity:        "Human",
 			preserveSession: true,
 		},
 		{
 			name:     "OpenAgent",
-			identity: gerritAgent,
+			identity: "Agent",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -196,7 +196,7 @@ func TestGerritProxyScrubsHeaders(t *testing.T) {
 func TestGerritStripsAlternateAuthentication(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		requests := make(chan gerritRequest, 1)
-		frontend, client, _ := testGerritFrontend(t, gerritAgent, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		frontend, client, _ := testGerritFrontend(t, "Agent", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests <- gerritRequest{
 				uri:     r.RequestURI,
 				header:  r.Header.Clone(),
@@ -235,7 +235,7 @@ func TestGerritStripsAlternateAuthentication(t *testing.T) {
 
 func TestGerritUpstreamFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		frontend, client, _ := testGerritFrontend(t, gerritAgent, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		frontend, client, _ := testGerritFrontend(t, "Agent", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
 		}))
 

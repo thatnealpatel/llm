@@ -21,7 +21,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"text/template"
@@ -67,24 +66,11 @@ func mintKey(ctx context.Context, client *http.Client, config *clientcredentials
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ts := tailscale.Client{HTTP: config.Client(context.WithValue(ctx, oauth2.HTTPClient, client))}
-	const ttl = 5 * time.Minute
-	req := tailscale.CreateKeyRequest{ExpirySeconds: int64(ttl / time.Second)}
-	req.Capabilities.Devices.Create.Tags = []string{security.TagMote}
-	req.Capabilities.Devices.Create.Preauthorized = true
-	req.Capabilities.Devices.Create.Ephemeral = true
-	key, err := ts.Keys().CreateAuthKey(ctx, req)
+	key, err := ts.Keys().CreateAuthKey(ctx, security.MoteKeyRequest())
 	if err != nil {
 		return "", err
 	}
-	grant := key.Capabilities.Devices.Create
-	lifetime := key.Expires.Sub(key.Created)
-	if key.Key == "" || key.KeyType != "auth" || key.Invalid ||
-		grant.Reusable || !grant.Ephemeral || !grant.Preauthorized ||
-		!slices.Equal(grant.Tags, req.Capabilities.Devices.Create.Tags) ||
-		!key.Expires.After(time.Now()) || lifetime <= 0 || lifetime > ttl {
-		return "", security.ErrInvalidSecret
-	}
-	return key.Key, nil
+	return security.MoteEnrollmentKey(key)
 }
 
 func Builders(ctx context.Context) ([]string, error) {
@@ -136,8 +122,8 @@ func Provision(ctx context.Context, client *http.Client, secretsDir, builder, ho
 	// the builder is ready.
 	key, err := mintKey(ctx, client, config)
 	if err != nil {
-		// OAuth errors can include response bodies. Keep them
-		// out of proxy logs.
+		// OAuth errors can include response bodies. Keep
+		// them out of proxy logs.
 		return true, fmt.Errorf("mint mote key: %T", err)
 	}
 	input := strings.NewReader(key + "\n")

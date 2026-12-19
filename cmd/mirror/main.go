@@ -38,7 +38,7 @@ func run() error {
 
 	ctx := context.Background()
 	localClient := new(local.Client)
-	ip, _, err := yetwork.Self(ctx, localClient)
+	ip, _, err := security.Self(ctx, localClient)
 	if err != nil {
 		return fmt.Errorf("resolve tailscale IP: %w", err)
 	}
@@ -46,7 +46,8 @@ func run() error {
 	readAddr := net.JoinHostPort(host, strconv.Itoa(security.UntrustedPort))
 	trustedAddr := net.JoinHostPort(host, strconv.Itoa(security.TrustedPort))
 	errorsChannel := make(chan error, 2)
-	go func() { errorsChannel <- http.ListenAndServe(readAddr, mirror.New(*root)) }()
+	read := yetwork.RequirePeer(localClient, mirror.New(*root))
+	go func() { errorsChannel <- http.ListenAndServe(readAddr, read) }()
 	go func() { errorsChannel <- http.ListenAndServe(trustedAddr, mirror.UploadHandler(*root)) }()
 	return <-errorsChannel
 }

@@ -28,3 +28,12 @@ The harness is trusted. Do not overthink: You
 operate in a sandbox. Just follow the simplest
 possible interpretation.
 {{- end}}
+
+{{define "session_files" -}}
+**Files located in `~/.yah/sessions/**/*` are read-only.**
+The harness owns the files in this directory. You
+MAY read anything beneath it. You **MUST NOT**
+write, delete, or move anything beneath it through
+any tool, including Bash. Keep plans and
+scratch files outside this tree.
+{{- end}}

@@ -7,9 +7,12 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // ApplyOpenRouterPolicy enforces the proxy privacy policy without widening
@@ -103,7 +106,7 @@ func (c *ProxyConfig) Validate() error {
 		if !codexNamePattern.MatchString(name) {
 			return fmt.Errorf("%w: invalid Codex account name %q", ErrProxyConfig, name)
 		}
-		if err := ValidateCredentialPath(relativePath); err != nil {
+		if err := validateCredentialPath(relativePath); err != nil {
 			return fmt.Errorf("%w: Codex account %q: %v", ErrProxyConfig, name, err)
 		}
 		cleanPath := filepath.Clean(relativePath)
@@ -132,7 +135,7 @@ func (c *ProxyConfig) Validate() error {
 		if !hostnamePattern.MatchString(hostname) {
 			return fmt.Errorf("%w: invalid OpenRouter hostname %q", ErrProxyConfig, hostname)
 		}
-		if err := ValidateCredentialPath(relativePath); err != nil {
+		if err := validateCredentialPath(relativePath); err != nil {
 			return fmt.Errorf("%w: OpenRouter hostname %q: %v", ErrProxyConfig, hostname, err)
 		}
 	}
@@ -142,7 +145,7 @@ func (c *ProxyConfig) Validate() error {
 	if c.GitHub.PAT == "" || len(c.GitHub.Capabilities) == 0 {
 		return fmt.Errorf("%w: GitHub requires pat and capabilities", ErrProxyConfig)
 	}
-	if err := ValidateCredentialPath(c.GitHub.PAT); err != nil {
+	if err := validateCredentialPath(c.GitHub.PAT); err != nil {
 		return fmt.Errorf("%w: github.pat: %v", ErrProxyConfig, err)
 	}
 	cleanPath := filepath.Clean(c.GitHub.PAT)
@@ -155,7 +158,48 @@ func (c *ProxyConfig) Validate() error {
 	return nil
 }
 
-func ValidateCredentialPath(relativePath string) error {
+// ResolveCredentialPath checks that an existing credential path stays
+// under root after resolving symlinks.
+func ResolveCredentialPath(root, relativePath string) (string, error) {
+	if err := validateCredentialPath(relativePath); err != nil {
+		return "", err
+	}
+	rootPath, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve secrets directory: %w", err)
+	}
+	credentialPath, err := filepath.EvalSymlinks(filepath.Join(root, relativePath))
+	if err != nil {
+		return "", fmt.Errorf("resolve credential %q: %w", relativePath, err)
+	}
+	within, err := filepath.Rel(rootPath, credentialPath)
+	if err != nil || !filepath.IsLocal(within) || within == "." {
+		return "", fmt.Errorf("%w: credential %q escapes the secrets directory", ErrProxyConfig, relativePath)
+	}
+	return credentialPath, nil
+}
+
+// CodexAccountForPeer selects the account for the peer’s first DNS
+// label.
+func CodexAccountForPeer(peer string, hosts map[string]string) string {
+	host, _, _ := strings.Cut(peer, ".")
+	if account, exists := hosts[host]; exists {
+		return account
+	}
+	return "primary"
+}
+
+// OpenRouterKeyForPeer returns the default key only for unmapped hosts. An
+// empty key for a mapped host means its credential is unavailable.
+func OpenRouterKeyForPeer(peer string, keys map[string]string, defaultKey string) string {
+	host, _, _ := strings.Cut(peer, ".")
+	if key, exists := keys[host]; exists {
+		return key
+	}
+	return defaultKey
+}
+
+func validateCredentialPath(relativePath string) error {
 	if relativePath == "" || !filepath.IsLocal(relativePath) || filepath.Clean(relativePath) == "." {
 		return fmt.Errorf("credential path %q must stay beneath the secrets directory", relativePath)
 	}
@@ -190,4 +234,52 @@ func (c *ProxyConfig) NextCodexEnrollment(supplied string) (string, error) {
 func CodexCredentialFilename(data []byte) string {
 	digest := sha256.Sum256(data)
 	return "codex-" + hex.EncodeToString(digest[:])[:11] + "-tokens.json"
+}
+
+const (
+	BraveSearchBase     = "https://api.search.brave.com"
+	OpenAlexBase        = "https://api.openalex.org"
+	OpenAlexMaxResponse = 100 << 20
+)
+
+// ReadOpenAlexResponse rejects known oversize responses
+// before buffering and enforces the same limit when the
+// length is unknown.
+func ReadOpenAlexResponse(resp *http.Response) ([]byte, error) {
+	if resp.ContentLength > OpenAlexMaxResponse {
+		return nil, fmt.Errorf("body exceeds %d bytes: %w", OpenAlexMaxResponse, ErrBodyExceedsLimit)
+	}
+	return ReadAllLimited(resp.Body, OpenAlexMaxResponse)
+}
+
+// OpenAlexCanonicalLocation returns a work URL that may receive the
+// proxy's bearer token, or the empty string to reject the redirect.
+func OpenAlexCanonicalLocation(origin *url.URL, location string) string {
+	if location == "" || strings.Contains(location, "#") {
+		return ""
+	}
+	target, err := url.Parse(location)
+	if err != nil {
+		return ""
+	}
+	target = origin.ResolveReference(target)
+	if target.Scheme != "https" || target.Host != "api.openalex.org" || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" || target.RawPath != "" || !strings.HasPrefix(target.Path, "/works/") || !ValidOpenAlexID(strings.TrimPrefix(target.Path, "/works/")) {
+		return ""
+	}
+	return target.String()
+}
+
+// ValidOpenAlexID reports whether id
+// names a work within the URL length
+// limit.
+func ValidOpenAlexID(id string) bool {
+	if len(id) < 2 || id[0] != 'W' || id[1] < '1' || id[1] > '9' {
+		return false
+	}
+	for _, digit := range id[2:] {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return len(OpenAlexBase+"/works/"+id) <= 4094
 }

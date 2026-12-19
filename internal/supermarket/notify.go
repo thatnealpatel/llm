@@ -36,6 +36,7 @@ type clWatcher struct {
 	localClient  *local.Client
 	logger       *slog.Logger
 	nonMerged    map[int]bool
+	noHuman      map[string]bool
 	comments     map[int]*clCommentState
 	issueUpdates map[int]issueUpdateState
 	merges       chan watchedCL
@@ -71,6 +72,7 @@ func newCLWatcher(localClient *local.Client, logger *slog.Logger, config *Config
 		localClient:  localClient,
 		logger:       logger,
 		nonMerged:    make(map[int]bool),
+		noHuman:      make(map[string]bool),
 		comments:     make(map[int]*clCommentState),
 		issueUpdates: make(map[int]issueUpdateState),
 		merges:       make(chan watchedCL, 100),
@@ -137,7 +139,7 @@ func (w *clWatcher) get(ctx context.Context, path string, query url.Values, resu
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Gerrit-User", gerritAgent)
+	req.Header.Set("X-Gerrit-User", security.GerritAgent)
 	resp, err := w.client.Do(req)
 	if err != nil {
 		return err
@@ -216,7 +218,7 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 	newComments := false
 	for _, group := range comments {
 		for _, comment := range group {
-			if comment.Author.Username == gerritHuman && comment.ID != "" {
+			if comment.Author.Username == security.GerritHuman && comment.ID != "" {
 				if !state.seen[comment.ID] && !baseline {
 					newComments = true
 				}
@@ -238,6 +240,29 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 		}
 	}
 	if merged {
+		noHuman, ok := w.noHuman[cl.Project]
+		if !ok {
+			// Only -nohuman enrollment installs a
+			// project-local Code-Review rule.
+			var rules []struct {
+				Name string `json:"name"`
+			}
+			path := "/gerrit/a/projects/" + url.PathEscape(cl.Project) + "/submit_requirements"
+			if err := w.get(ctx, path, nil, &rules); err != nil {
+				w.logger.Error("get project submit requirements", "project", cl.Project, "err", err)
+				return
+			}
+			for _, rule := range rules {
+				if rule.Name == "Code-Review" {
+					noHuman = true
+					break
+				}
+			}
+			w.noHuman[cl.Project] = noHuman
+		}
+		if noHuman {
+			return
+		}
 		if err := w.announce(ctx, uuid, fmt.Sprintf("MAINTAINER merged CL %d; list any other outstanding work you have that may not be merged for MAINTAINER attention.", cl.Number)); err != nil {
 			w.logger.Error("announce CL merge", "cl", cl.Number, "err", err)
 		}
@@ -247,7 +272,7 @@ func (w *clWatcher) observe(ctx context.Context, cl watchedCL) {
 func clSession(comments map[string][]clComment) (string, error) {
 	var uuid, updated string
 	for _, c := range comments["/PATCHSET_LEVEL"] {
-		if c.Unresolved || c.Author.Username != gerritAgent || c.Updated < updated {
+		if c.Unresolved || c.Author.Username != security.GerritAgent || c.Updated < updated {
 			continue
 		}
 		if value, ok := strings.CutPrefix(strings.TrimSpace(c.Message), "Yah-Session:"); ok {

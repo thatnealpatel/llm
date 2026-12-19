@@ -43,7 +43,7 @@ func NewYetworkServer(
 	errorLog *log.Logger,
 	health func() map[string]string,
 ) (*YetworkServer, error) {
-	host, _, err := Self(ctx, client)
+	host, _, err := security.Self(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("resolve tailscale address: %w", err)
 	}
@@ -98,15 +98,21 @@ type ServerInfo struct {
 // name with [PeerFQDN] and apply their own authorization.
 // Call before Serve.
 func (s *YetworkServer) GuardUntrusted(peers *local.Client) {
-	s.untrusted.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.untrusted.Handler = RequirePeer(peers, s.UntrustedMux)
+}
+
+// RequirePeer rejects unknown and unnamed callers and records the
+// authenticated tailnet name for PeerFQDN.
+func RequirePeer(peers *local.Client, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		name, err := WhoisFQDN(ctx, peers, r.RemoteAddr)
+		name, err := security.WhoisFQDN(ctx, peers, r.RemoteAddr)
 		cancel()
 		if err != nil {
 			http.Error(w, "peer identity unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		s.UntrustedMux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerFQDNKey{}, name)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerFQDNKey{}, name)))
 	})
 }
 

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"net/url"
 	"path"
 	"testing"
 )
@@ -298,7 +299,7 @@ func TestACLCheck(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := acl.Check(tt.method, tt.path, tt.owner, tt.repo); got != tt.want {
+			if got := acl.match(tt.method, tt.path, tt.owner, tt.repo); got != tt.want {
 				t.Errorf("check(%q, %q, %q/%q) = %v, want %v",
 					tt.method, tt.path, tt.owner, tt.repo, got, tt.want)
 			}
@@ -342,7 +343,7 @@ func TestACLCheckUnknownRepo(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := acl.Check(tt.method, tt.path, tt.owner, tt.repo); got != tt.want {
+			if got := acl.match(tt.method, tt.path, tt.owner, tt.repo); got != tt.want {
 				t.Errorf("check(%q, %q, %q/%q) = %v, want %v",
 					tt.method, tt.path, tt.owner, tt.repo, got, tt.want)
 			}
@@ -369,7 +370,7 @@ func TestACLOwnerGlobSecurity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := acl.Check("GET", path.Join("/repos", tt.owner, tt.repo, "issues"), tt.owner, tt.repo); got != tt.want {
+			if got := acl.match("GET", path.Join("/repos", tt.owner, tt.repo, "issues"), tt.owner, tt.repo); got != tt.want {
 				t.Errorf("check for %s/%s = %v, want %v", tt.owner, tt.repo, got, tt.want)
 			}
 		})
@@ -384,7 +385,85 @@ func TestACLCaseInsensitive(t *testing.T) {
 
 	// Config patterns are lowercased at parse time to match GitHub's
 	// case-insensitive repo semantics. Callers also lowercase.
-	if got, want := acl.Check("GET", "/repos/alice/hello/issues", "alice", "hello"), ACLAllow; got != want {
+	if got, want := acl.match("GET", "/repos/alice/hello/issues", "alice", "hello"), ACLAllow; got != want {
 		t.Errorf("lowercase: got %v, want %v", got, want)
+	}
+}
+
+func TestGHOwnerRepoExtraction(t *testing.T) {
+	tests := []struct {
+		name      string
+		path      string
+		wantOwner string
+		wantRepo  string
+	}{
+		{"ReposPath", "/repos/owner/repo/issues", "owner", "repo"},
+		{"ReposPathNoTrailing", "/repos/owner/repo", "owner", "repo"},
+		{"ReposPathDeep", "/repos/owner/repo/issues/1/comments", "owner", "repo"},
+		{"NoRepo", "/users/me", "", ""},
+		{"ReposNoSlash", "/repos/owner", "", ""},
+		{"SearchPath", "/search/issues", "", ""},
+		{"CaseNormalized", "/repos/Owner/Repo/issues", "owner", "repo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotOwner, gotRepo := ghRepoPath(tt.path)
+			if gotOwner != tt.wantOwner {
+				t.Errorf("owner = %q, want %q", gotOwner, tt.wantOwner)
+			}
+			if gotRepo != tt.wantRepo {
+				t.Errorf("repo = %q, want %q", gotRepo, tt.wantRepo)
+			}
+		})
+	}
+}
+
+func TestGHQueryRepoExtraction(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"SingleRepo", "q=is:issue+repo:owner/repo", []string{"owner/repo"}},
+		{"MultipleTokens", "q=is:open+repo:foo/bar+label:bug", []string{"foo/bar"}},
+		{"TwoRepos", "q=repo:a/b+repo:c/d", []string{"a/b", "c/d"}},
+		{"NoRepo", "q=is:issue", nil},
+		{"EmptyQuery", "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q, _ := url.ParseQuery(tt.query)
+			got := ghQueryRepos(q)
+			if len(got) != len(tt.want) {
+				t.Errorf("ghQueryRepos = %v, want %v", got, tt.want)
+				return
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Errorf("ghQueryRepos[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestACLRequestRepo(t *testing.T) {
+	acl, err := ParseACLConfig(map[string]ACLCapabilityConfig{"issues": {Repos: []string{"a/b"}, Endpoints: []string{"GET /search/issues", "GET /repos/{owner}/{repo}/issues"}}})
+	if err != nil {
+		t.Fatalf("ParseACLConfig: %v", err)
+	}
+	for _, tc := range []struct {
+		path, query string
+		want        ACLDecision
+	}{
+		{"/gh/repos/x/y/issues", "q=repo:a/b", ACLDenyUnknown},
+		{"/gh/search/issues", "q=repo:A/B+repo:x/y", ACLAllow},
+		{"/gh/search/issues", "q=repo:x/y+repo:a/b", aclDenyQuery},
+		{"/gh/search/issues", "q=repo:/b+repo:a/b", ACLInvalidQualifier},
+	} {
+		_, got := acl.Check("GET", &url.URL{Path: tc.path, RawQuery: tc.query})
+		if got != tc.want {
+			t.Errorf("Check(%s?%s) = %v, want %v", tc.path, tc.query, got, tc.want)
+		}
 	}
 }

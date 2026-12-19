@@ -2,6 +2,7 @@ package yfs
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -71,6 +72,29 @@ func TestWorkspaceScope(t *testing.T) {
 				t.Errorf("mapped root = %q, want %q", mapped, wantMapped)
 			}
 		})
+	}
+}
+
+func TestHistoryStore(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "p", "yah")
+	subdir := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatalf("create subdirectory: %v", err)
+	}
+	repo := workspaceStore(home, root)
+	if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o700); err != nil {
+		t.Fatalf("create history store: %v", err)
+	}
+	got, err := HistoryStore(home, root+"/")
+	if err != nil {
+		t.Fatalf("HistoryStore with trailing slash: %v", err)
+	}
+	if got != repo {
+		t.Errorf("history store: got %q, want %q", got, repo)
+	}
+	if _, err := HistoryStore(home, subdir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("subdirectory lookup: got %v, want %v", err, os.ErrNotExist)
 	}
 }
 

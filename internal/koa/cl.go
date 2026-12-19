@@ -370,7 +370,7 @@ func readBatch(name string) ([]batchEntry, error) {
 }
 
 func (k *koa) searchCLs(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("search cls", flag.ContinueOnError)
+	fs := flag.NewFlagSet("gerrit search", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	limit := fs.Int("n", 25, "")
 	if err := fs.Parse(args); err != nil {

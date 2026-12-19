@@ -11,13 +11,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"patel.codes/llm/internal/security"
-	"tailscale.com/client/tailscale/apitype"
 )
 
 const publishBodyLimit = 4 << 10
@@ -28,7 +26,7 @@ func (p *proxy) servePublish(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	peer, err := p.localClient.WhoIs(ctx, r.RemoteAddr)
-	if err != nil || !publishPeerAllowed(peer) {
+	if err != nil || !security.PublishPeerAllowed(peer) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -69,19 +67,6 @@ func (p *proxy) servePublish(w http.ResponseWriter, r *http.Request) {
 		p.logger.Warn("GitHub publishing failed", "err", err)
 		http.Error(w, "GitHub publishing failed; remote outcome may be unknown", http.StatusBadGateway)
 	}
-}
-
-func publishPeerAllowed(peer *apitype.WhoIsResponse) bool {
-	if peer == nil || peer.Node == nil {
-		return false
-	}
-	for _, tag := range peer.Node.Tags {
-		switch tag {
-		case security.TagSandbox, security.TagMote, security.TagInference, security.TagForge:
-			return false
-		}
-	}
-	return slices.Contains(peer.Node.Tags, security.TagSupermarket)
 }
 
 func publishBranch(ctx context.Context, source, target, branch, pat string) error {
@@ -150,9 +135,12 @@ func runPublishGit(ctx context.Context, dir string, env []string, args ...string
 		return err
 	}
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	_, err := cmd.Output()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) != 0 {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
 	}
 	return err
 }

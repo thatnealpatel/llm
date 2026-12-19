@@ -7,17 +7,61 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
-func (c *Client) enableNoHuman(ctx context.Context, project, ref string) error {
-	path := "/projects/" + url.PathEscape(project)
-	data, err := c.request(ctx, http.MethodGet, path+"/submit_requirements?inherited", nil, http.StatusOK)
+func noHumanExpression(project, ref string) string {
+	return "(label:Code-Review=MAX OR (project:" + project + " AND branch:" + ref + ")) AND -label:Code-Review=MIN"
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, dst any) error {
+	data, err := c.request(ctx, http.MethodGet, path, nil, http.StatusOK)
 	if err != nil {
 		return err
 	}
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte(")]}'\n")), dst); err != nil {
+		return fmt.Errorf("%w: decode response: %w", ErrOperation, err)
+	}
+	return nil
+}
+
+// AgentSubmit reports whether the default branch has both parts of the -nohuman
+// enrollment policy. It does not evaluate arbitrary Gerrit ACLs.
+func (c *Client) AgentSubmit(ctx context.Context, project string) (bool, error) {
+	path := "/projects/" + url.PathEscape(project)
+	var rules []submitRequirement
+	if err := c.getJSON(ctx, path+"/submit_requirements", &rules); err != nil || len(rules) == 0 {
+		return false, err
+	}
+	var ref string
+	if err := c.getJSON(ctx, path+"/HEAD", &ref); err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(rules, func(rule submitRequirement) bool {
+		return rule.Name == "Code-Review" && rule.Expression == noHumanExpression(project, ref)
+	}) {
+		return false, nil
+	}
+	access, err := c.get(ctx, path+"/access")
+	if err != nil {
+		return false, err
+	}
+	groups, _ := access["groups"].(map[string]any)
+	for id, raw := range groups {
+		group, _ := raw.(map[string]any)
+		if group["name"] == "Agents" {
+			grant, _ := accessRule(access, ref, "submit", id)
+			return grant["action"] == "ALLOW", nil
+		}
+	}
+	return false, nil
+}
+
+func (c *Client) enableNoHuman(ctx context.Context, project, ref string) error {
+	path := "/projects/" + url.PathEscape(project)
 	var requirements []submitRequirement
-	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte(")]}'\n")), &requirements); err != nil {
-		return fmt.Errorf("%w: decode submit requirements: %w", ErrOperation, err)
+	if err := c.getJSON(ctx, path+"/submit_requirements?inherited", &requirements); err != nil {
+		return err
 	}
 	var review submitRequirement
 	for _, r := range requirements {
@@ -30,7 +74,7 @@ func (c *Client) enableNoHuman(ctx context.Context, project, ref string) error {
 		return fmt.Errorf("expected inherited Code-Review with MAX approval and MIN veto")
 	}
 	review.Project = ""
-	review.Expression = "(label:Code-Review=MAX OR (project:" + project + " AND branch:" + ref + ")) AND -label:Code-Review=MIN"
+	review.Expression = noHumanExpression(project, ref)
 
 	group, err := c.get(ctx, "/groups/Agents")
 	if err != nil {

@@ -109,7 +109,8 @@ func drainInbox(path string) ([]string, error) {
 	return texts, f.Truncate(0)
 }
 
-// Hook handles session teardown or delivers queued messages to a worker.
+// Hook handles session teardown or delivers queued messages to a worker. The
+// caller must supply a SessionEnd handler.
 func Hook(stdin io.Reader, stdout io.Writer, sessionEnd func(string) error) error {
 	var event struct {
 		Name      string `json:"hook_event_name"`
@@ -119,9 +120,6 @@ func Hook(stdin io.Reader, stdout io.Writer, sessionEnd func(string) error) erro
 		return err
 	}
 	if event.Name == "SessionEnd" {
-		if sessionEnd == nil {
-			return errors.New("claude hook: missing SessionEnd handler")
-		}
 		return sessionEnd(event.SessionID)
 	}
 	if event.Name != "PostToolUse" && event.Name != "Stop" {

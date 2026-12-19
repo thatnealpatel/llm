@@ -30,6 +30,7 @@ import (
 	"patel.codes/llm/internal/claude"
 	"patel.codes/llm/internal/cortex"
 	"patel.codes/llm/internal/debug"
+	"patel.codes/llm/internal/gerrit"
 	"patel.codes/llm/internal/llm"
 	"patel.codes/llm/internal/ratelimit"
 	"patel.codes/llm/internal/security"
@@ -785,6 +786,16 @@ func start(ctx context.Context, params *Params) (result *tui.Rewind, err error) 
 		initialHistory, err = decodeHistory(replay)
 		if err != nil {
 			return nil, err
+		}
+	}
+	if project := policy.location.GerritProject; project != "" {
+		lookup, cancel := context.WithTimeout(ctx, time.Second)
+		client := yfs.NewHTTPClient()
+		policy.location.AgentSubmit, err = gerrit.NewClient(client, params.Services.retrievalURL+"/gerrit/a").AgentSubmit(lookup, project)
+		cancel()
+		client.CloseIdleConnections()
+		if err != nil {
+			slog.Warn("lookup Gerrit submission policy", "project", project, "error", err)
 		}
 	}
 	claudeQuotaURL := params.Services.retrievalURL + "/claude/quota"

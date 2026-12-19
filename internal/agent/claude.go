@@ -28,7 +28,7 @@ var (
 	//go:embed templates/claude_worker_system_prompt.md
 	claudeWorkerSystemPrompt string
 
-	claudeWorkerTemplate = template.Must(template.Must(template.New("claude_worker").Parse(claudeWorkerSystemPrompt)).Parse(cortex.YahTagTemplate))
+	claudeWorkerTemplate = template.Must(template.Must(template.New("claude_worker").Parse(claudeWorkerSystemPrompt)).Parse(cortex.SharedTemplates))
 
 	errClaudeRecursive = errors.New("native Claude cannot delegate yah subagents")
 	errClaudeMessage   = errors.New("Claude worker is starting and cannot accept messages yet")

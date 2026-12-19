@@ -328,6 +328,9 @@ func TestClaudeResumeForksArchivedSession(t *testing.T) {
 			synctest.Wait()
 			select {
 			case in := <-launched:
+				if !strings.Contains(in.AppendSystemPrompt, "`~/.yah/sessions/**/*` are read-only") {
+					t.Errorf("native run %v lacks the session read-only rule", input)
+				}
 				return in
 			default:
 				t.Fatalf("native run %v did not launch", input)

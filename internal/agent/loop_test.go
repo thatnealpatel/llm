@@ -1944,3 +1944,52 @@ func TestRegisteredToolsReachInferenceAndInvocation(t *testing.T) {
 		})
 	}
 }
+
+func TestRunningChildPreservesRequestPrefix(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		provider := &laneProvider{responses: []*llm.Response{
+			nestedToolResponse(llm.ToolCall{
+				ID:    "call",
+				Name:  "probe",
+				Input: jsontext.Value(`{}`),
+			}),
+			laneTextResponse("done"),
+		}}
+		a := newTestAgent(t, scriptHandler{complete: provider.respond}, []tools.Tool{&testTool{Name: "probe"}}, newBTWJournal(t))
+		chat := func(text string) {
+			t.Helper()
+			if _, err := a.Chat(t.Context(), text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		func() {
+			child := admitMessageChild(t, a, "review-id", "review")
+			defer child.close(t)
+			chat("check")
+			chat("still running?")
+		}()
+		chat("finished?")
+
+		requests := provider.Requests()
+		if len(requests) != 4 {
+			t.Fatalf("got %d requests, want 4", len(requests))
+		}
+		first, next := requests[0].Messages, requests[1].Messages
+		if !strings.Contains(first[len(first)-1].Text, `"review"`) {
+			t.Fatalf("missing running child in %v", first)
+		}
+		if len(next) != len(first)+2 || !reflect.DeepEqual(next[:len(first)], first) ||
+			next[len(first)].Role != llm.RoleAssistant || next[len(first)+1].Role != llm.RoleTool {
+			t.Errorf("want original input followed by assistant and tool result, got %+v", next)
+		}
+		third := requests[2].Messages
+		if got := third[len(third)-1].Text; got != "still running?" {
+			t.Errorf("unexpected reminder for unchanged children: %q", got)
+		}
+		last := requests[3].Messages
+		if got := last[len(last)-1].Text; got != llm.YahHarness("Background subagents currently running: None.") {
+			t.Errorf("missing empty child update, got %q", got)
+		}
+	})
+}

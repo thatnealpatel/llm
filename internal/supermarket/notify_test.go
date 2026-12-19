@@ -79,8 +79,22 @@ func TestCLWatcherTransitions(t *testing.T) {
 			Status: "MERGED",
 			More:   true,
 		}}
-		pending := []watchedCL{{Number: 2, Status: "NEW"}, {Number: 3, Status: "NEW"}, {Number: 4, Status: "NEW"}}
-		merged := []watchedCL{{Number: 2, Status: "MERGED"}, {Number: 3, Status: "MERGED"}, {Number: 4, Status: "MERGED"}}
+		page := func(status string) []watchedCL {
+			var page []watchedCL
+			for _, n := range []int{2, 3, 4, 6} {
+				project := "demo"
+				if n == 6 {
+					project = "proofs"
+				}
+				page = append(page, watchedCL{
+					Number:  n,
+					Project: project,
+					Status:  status,
+				})
+			}
+			return page
+		}
+		pending, merged := page("NEW"), page("MERGED")
 		marker := `{"/PATCHSET_LEVEL":[{"id":"session","author":{"username":"Agent"},"message":"Yah-Session: ` + uuid + `","unresolved":false}]`
 		initial := marker + `,"notify.go":[{"id":"h0","author":{"username":"Human"},"message":"Existing feedback","unresolved":true}]}`
 		batch := marker + `,"notify.go":[
@@ -97,17 +111,20 @@ func TestCLWatcherTransitions(t *testing.T) {
 		open := func(updated string) []watchedCL {
 			return []watchedCL{{
 				Number:  5,
+				Project: "demo",
 				Status:  "NEW",
 				Updated: updated,
 			}}
 		}
 		submitted := []watchedCL{{
 			Number:  5,
+			Project: "demo",
 			Status:  "MERGED",
 			Updated: "6",
 		}}
 		closed := []watchedCL{{
 			Number:  5,
+			Project: "demo",
 			Status:  "MERGED",
 			Updated: "7",
 		}}
@@ -123,13 +140,17 @@ func TestCLWatcherTransitions(t *testing.T) {
 			{changesPath + "2/comments", "", 200, initial},
 			{changesPath + "3/comments", "", 200, marker + `}`},
 			{changesPath + "4/comments", "", 503, nil},
+			{changesPath + "6/comments", "", 200, initial},
 			{changesPath, "0", 200, []watchedCL{}},
 			{changesPath, "0", 503, nil},
 			{changesPath, "0", 200, firstPage},
 			{changesPath, "1", 200, merged},
 			{changesPath + "2/comments", "", 200, initial},
+			{"/gerrit/a/projects/demo/submit_requirements", "", 200, `[]`},
 			{changesPath + "3/comments", "", 200, marker + `}`},
 			{changesPath + "4/comments", "", 503, nil},
+			{changesPath + "6/comments", "", 200, initial},
+			{"/gerrit/a/projects/proofs/submit_requirements", "", 200, `[{"name":"Code-Review"}]`},
 			{changesPath, "0", 200, firstPage},
 			{changesPath, "1", 200, merged},
 			{changesPath + "4/comments", "", 200, initial},
@@ -199,7 +220,7 @@ func TestCLWatcherTransitions(t *testing.T) {
 				socket.ServeHTTP(w, r)
 				return
 			case "127.0.0.1:8081":
-				if got, want := r.Header.Get("X-Gerrit-User"), gerritAgent; got != want {
+				if got, want := r.Header.Get("X-Gerrit-User"), "Agent"; got != want {
 					t.Errorf("identity got %q, want %q", got, want)
 				}
 				if strings.HasSuffix(r.URL.Path, "/revisions/current/commit") {
